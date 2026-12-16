@@ -1,203 +1,116 @@
-import { useState, useEffect } from "react";
-import { Link, useLocation } from "wouter";
-import { useCart } from "@/lib/CartContext";
-import { useAuth } from "@/lib/AuthContext";
-import { motion, AnimatePresence } from "framer-motion";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "wouter";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  Gift,
+  Loader2,
+  MapPin,
+  Package,
+  Plus,
+  ShieldCheck,
+  Tag,
+  Truck,
+  Wallet as WalletIcon,
+  X,
+} from "lucide-react";
+import type { Address } from "@shared/schema";
+import { MercadoPagoButton } from "@/components/MercadoPagoButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Label } from "@/components/ui/label";
-import {
-  Check,
-  ChevronRight,
-  ShieldCheck,
-  MapPin,
-  Plus,
-  User,
-  CreditCard,
-  QrCode,
-  Loader2,
-  Truck,
-  Package,
-  Tag,
-  X,
-  Mail,
-  AlertCircle,
-  Wallet as WalletIcon,
-  Gift,
-  FileText,
-  Building2,
-} from "lucide-react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import type { Address } from "@shared/schema";
-import { initMercadoPago, Wallet } from "@mercadopago/sdk-react";
+import { Field, StatusPage } from "@/components/AuthPage";
 import { storeConfig } from "@/config/store";
+import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/lib/AuthContext";
+import { useCart } from "@/lib/CartContext";
+import { currency, getItemDisplay } from "@/lib/cartItem";
+import {
+  useMercadoPago,
+  usePaymentPreference,
+} from "@/lib/usePaymentPreference";
+import {
+  cartLines,
+  onlyDigits,
+  useShippingQuotes,
+} from "@/lib/useShippingQuotes";
+import { whatsappLink } from "@/lib/whatsapp";
+import logoImg from "/logo.webp";
 
-interface ShippingOption {
-  service: string;
-  serviceCode: string;
-  price: number;
-  deliveryTime: number;
-  company?: string;
-  companyPicture?: string;
-  meServiceId?: number;
-  error?: string;
+type Step = "information" | "shipping" | "payment";
+const STEPS: { key: Step; label: string }[] = [
+  { key: "information", label: "Informações" },
+  { key: "shipping", label: "Envio" },
+  { key: "payment", label: "Pagamento" },
+];
+
+interface AppliedCoupon {
+  code: string;
+  discountType: string;
+  discountValue: string;
+  freeShipping?: boolean;
 }
 
-interface ShippingInfo {
-  shippingName: string;
-  shippingEmail: string;
-  shippingAddress: string;
-  shippingCity: string;
-  shippingZip: string;
-  shippingCountry: string;
-  shippingPhone: string;
-}
+const formatCPF = (v: string) =>
+  onlyDigits(v)
+    .slice(0, 11)
+    .replace(/(\d{3})(\d)/, "$1.$2")
+    .replace(/(\d{3})(\d)/, "$1.$2")
+    .replace(/(\d{3})(\d{1,2})$/, "$1-$2");
 
-function getItemEffectivePrice(item: any): string {
-  if (item.effectivePrice) return item.effectivePrice.toString();
-  const prod = item.product as any;
-  if (prod.promotionPrice && parseFloat(prod.promotionPrice) > 0) return prod.promotionPrice;
-  // Variation-specific base price
-  if (prod.sizePrices) {
-    try {
-      const sp = JSON.parse(prod.sizePrices) as Record<string, string>;
-      const key = item.selectedSize && sp[item.selectedSize] ? item.selectedSize : Object.keys(sp)[0];
-      if (key && sp[key] && sp[key] !== '') return sp[key];
-    } catch { /* ignore */ }
-  }
-  if (prod.displayPrice) return prod.displayPrice;
-  return item.product.price;
-}
+const formatCNPJ = (v: string) =>
+  onlyDigits(v)
+    .slice(0, 14)
+    .replace(/(\d{2})(\d)/, "$1.$2")
+    .replace(/(\d{3})(\d)/, "$1.$2")
+    .replace(/(\d{3})(\d)/, "$1/$2")
+    .replace(/(\d{4})(\d{1,2})$/, "$1-$2");
+
+const formatZip = (v: string) =>
+  onlyDigits(v)
+    .slice(0, 8)
+    .replace(/(\d{5})(\d)/, "$1-$2");
+
+const getJson = async (url: string, fallback: any) => {
+  const res = await fetch(url, { credentials: "include" });
+  return res.ok ? res.json() : fallback;
+};
+
+const card = "rounded-lg border p-4 transition-colors";
+const choice = (active: boolean) =>
+  `${card} ${active ? "border-primary bg-primary/10" : "border-input hover:border-primary/60"}`;
+const textButton =
+  "inline-flex min-h-11 items-center gap-2 text-sm text-gold underline-offset-4 hover:underline";
+const mainButton = "h-14 w-full text-base font-semibold";
+const stepTitle = "font-serif text-2xl focus:outline-none";
+const column = "mx-auto max-w-xl lg:mr-0 xl:mr-16";
 
 export default function Checkout() {
-  const { items, subtotal, clearCart } = useCart();
-  const { user } = useAuth();
-  const [, navigate] = useLocation();
-  const queryClient = useQueryClient();
+  const { items, subtotal, isLoading: isLoadingCart } = useCart();
+  const { user, isLoading: isLoadingUser } = useAuth();
+  const { toast } = useToast();
 
-  const [step, setStep] = useState<"information" | "shipping" | "payment">(
-    "information",
-  );
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [isComplete, setIsComplete] = useState(false);
+  const [step, setStep] = useState<Step>("information");
+  const [isSummaryOpen, setIsSummaryOpen] = useState(false);
+  const stepTitleRef = useRef<HTMLHeadingElement>(null);
 
+  // ---------- Who and where ----------
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(
     null,
   );
-  const [useNewAddress, setUseNewAddress] = useState(false);
-
-  const [preferenceId, setPreferenceId] = useState<string | null>(null);
-  const [isCreatingPreference, setIsCreatingPreference] = useState(false);
-  const [mpConfigured, setMpConfigured] = useState(false);
-  const [mpPublicKey, setMpPublicKey] = useState<string | null>(null);
-  const [mpInitialized, setMpInitialized] = useState(false);
-  const [mpIsSandbox, setMpIsSandbox] = useState(false);
-
-  const [shippingOptions, setShippingOptions] = useState<ShippingOption[]>([]);
-  const [selectedShipping, setSelectedShipping] =
-    useState<ShippingOption | null>(null);
-  const [isCalculatingShipping, setIsCalculatingShipping] = useState(false);
-  const [shippingError, setShippingError] = useState<string | null>(null);
-  const [lastCalculatedZip, setLastCalculatedZip] = useState<string | null>(
-    null,
-  );
-
-  const [couponCode, setCouponCode] = useState("");
-  const [appliedCoupon, setAppliedCoupon] = useState<{
-    id: string;
-    code: string;
-    discountType: string;
-    discountValue: string;
-    description: string | null;
-    freeShipping?: boolean;
-  } | null>(null);
-  const [couponDiscount, setCouponDiscount] = useState(0);
-  const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
-  const [couponError, setCouponError] = useState<string | null>(null);
-
-  const [useCashback, setUseCashback] = useState(false);
-  const [useReferralReward, setUseReferralReward] = useState(false);
-
-  const referralCode =
-    typeof window !== "undefined"
-      ? localStorage.getItem("referral_code")
-      : null;
-
-  const { data: wallet } = useQuery<{ balance: number; transactions: any[]; enabled: boolean; minPurchase: number; maxDiscountPct: number }>({
-    queryKey: ["cashback-wallet"],
-    queryFn: async () => {
-      const res = await fetch("/api/cashback/wallet", {
-        credentials: "include",
-      });
-      if (!res.ok) return { balance: 0, transactions: [], enabled: true, minPurchase: 0, maxDiscountPct: 100 };
-      return res.json();
-    },
-    enabled: !!user,
+  const [wantsNewAddress, setWantsNewAddress] = useState(false);
+  const [form, setForm] = useState({
+    firstName: "",
+    lastName: "",
+    email: "",
+    phone: "",
+    address: "",
+    city: "",
+    zip: "",
   });
-
-  const { data: referralRewardData } = useQuery<{
-    hasReward: boolean;
-    availableCount: number;
-    rewardType: string;
-    rewardValue: number;
-    minReferrerPurchase: number;
-  } | null>({
-    queryKey: ["referral-preview"],
-    queryFn: async () => {
-      const res = await fetch("/api/referral/preview", {
-        credentials: "include",
-      });
-      if (!res.ok) return null;
-      return res.json();
-    },
-    enabled: !!user,
-  });
-
-  const { data: referredDiscountData } = useQuery<{
-    applicable: boolean;
-    rewardType?: string;
-    rewardValue?: number;
-  } | null>({
-    queryKey: ["referral-referred-discount", referralCode],
-    queryFn: async () => {
-      if (!referralCode) return null;
-      const res = await fetch(
-        `/api/referral/referred-discount?code=${referralCode}`,
-        { credentials: "include" },
-      );
-      if (!res.ok) return null;
-      return res.json();
-    },
-    enabled: !!user && !!referralCode,
-  });
-
-  const { data: shippingConfig } = useQuery<{
-    freeShippingThreshold: number | null;
-    freeShippingEnabled: boolean;
-  }>({
-    queryKey: ["shipping-config"],
-    queryFn: async () => {
-      const res = await fetch("/api/store/shipping-config");
-      if (!res.ok)
-        return { freeShippingThreshold: null, freeShippingEnabled: false };
-      return res.json();
-    },
-    staleTime: 60000,
-  });
-
-  const [formData, setFormData] = useState<ShippingInfo>({
-    shippingName: "",
-    shippingEmail: "",
-    shippingAddress: "",
-    shippingCity: "",
-    shippingZip: "",
-    shippingCountry: "Brasil",
-    shippingPhone: "",
-  });
-
-  const [fiscalData, setFiscalData] = useState({
+  const [fiscal, setFiscal] = useState({
     personType: "PF" as "PF" | "PJ",
     cpf: "",
     cnpj: "",
@@ -205,1624 +118,1233 @@ export default function Checkout() {
     inscricaoEstadual: "",
   });
 
-  const formatCPF = (v: string) => v.replace(/\D/g, "").slice(0, 11)
-    .replace(/(\d{3})(\d)/, "$1.$2")
-    .replace(/(\d{3})(\d)/, "$1.$2")
-    .replace(/(\d{3})(\d{1,2})$/, "$1-$2");
-
-  const formatCNPJ = (v: string) => v.replace(/\D/g, "").slice(0, 14)
-    .replace(/(\d{2})(\d)/, "$1.$2")
-    .replace(/(\d{3})(\d)/, "$1.$2")
-    .replace(/(\d{3})(\d)/, "$1/$2")
-    .replace(/(\d{4})(\d{1,2})$/, "$1-$2");
-
   const { data: addresses = [] } = useQuery<Address[]>({
     queryKey: ["addresses"],
-    queryFn: async () => {
-      const res = await fetch("/api/addresses", { credentials: "include" });
-      if (!res.ok) return [];
-      return res.json();
-    },
+    queryFn: () => getJson("/api/addresses", []),
     enabled: !!user,
   });
 
   useEffect(() => {
-    if (user) {
-      if (addresses.length > 0 && !selectedAddressId && !useNewAddress) {
-        const defaultAddress =
-          addresses.find((a) => a.isDefault) || addresses[0];
-        setSelectedAddressId(defaultAddress.id);
-      } else if (addresses.length === 0) {
-        setUseNewAddress(true);
-      }
-    }
-  }, [addresses, selectedAddressId, user, useNewAddress]);
-
-  useEffect(() => {
-    if (user) {
-      setFormData((prev) => ({
-        ...prev,
-        shippingEmail: user.email,
-        shippingName: user.name || "",
-      }));
-      // Pre-fill fiscal data from user profile
-      const u = user as any;
-      setFiscalData({
-        personType: u.personType ?? "PF",
-        cpf: u.cpf ? formatCPF(u.cpf) : "",
-        cnpj: u.cnpj ? formatCNPJ(u.cnpj) : "",
-        razaoSocial: u.razaoSocial ?? "",
-        inscricaoEstadual: u.inscricaoEstadual ?? "",
-      });
-    }
+    if (!user) return;
+    const u = user as any;
+    const [firstName = "", ...rest] = (user.name ?? "").trim().split(/\s+/);
+    setForm((prev) => ({
+      ...prev,
+      email: user.email,
+      phone: prev.phone || u.phone || "",
+      firstName: prev.firstName || firstName,
+      lastName: prev.lastName || rest.join(" "),
+    }));
+    setFiscal({
+      personType: u.personType ?? "PF",
+      cpf: u.cpf ? formatCPF(u.cpf) : "",
+      cnpj: u.cnpj ? formatCNPJ(u.cnpj) : "",
+      razaoSocial: u.razaoSocial ?? "",
+      inscricaoEstadual: u.inscricaoEstadual ?? "",
+    });
   }, [user]);
 
-  useEffect(() => {
-    fetch("/api/payments/config")
-      .then((res) => res.json())
-      .then((data) => {
-        setMpConfigured(data.configured);
-        setMpPublicKey(data.publicKey);
-        setMpIsSandbox(data.isSandbox || false);
-        if (data.configured && data.publicKey && !mpInitialized) {
-          initMercadoPago(data.publicKey, { locale: "pt-BR" });
-          setMpInitialized(true);
-        }
-      })
-      .catch(console.error);
-  }, [mpInitialized]);
+  const savedAddress =
+    user && !wantsNewAddress
+      ? (addresses.find((a) => a.id === selectedAddressId) ??
+        addresses.find((a) => a.isDefault) ??
+        addresses[0] ??
+        null)
+      : null;
 
-  const createPreference = async () => {
-    if (isCreatingPreference || preferenceId) return;
-
-    setIsCreatingPreference(true);
-    try {
-      const shippingInfo = getShippingInfo();
-
-      const res = await fetch("/api/payments/preference", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          productIds: items.map((item) => ({
-            productId: item.product.id,
-            quantity: item.quantity,
-            selectedSize: item.selectedSize,
-            kitId: item.kitId || undefined,
-          })),
-          payer: {
-            email: shippingInfo.shippingEmail,
-            name: shippingInfo.shippingName,
-          },
-          shippingInfo,
-          fiscalData: {
-            personType: fiscalData.personType,
-            cpf: fiscalData.personType === "PF" ? fiscalData.cpf.replace(/\D/g, "") : null,
-            cnpj: fiscalData.personType === "PJ" ? fiscalData.cnpj.replace(/\D/g, "") : null,
-            razaoSocial: fiscalData.personType === "PJ" ? fiscalData.razaoSocial : null,
-            inscricaoEstadual: fiscalData.personType === "PJ" ? fiscalData.inscricaoEstadual : null,
-          },
-          shippingCost: shippingCost,
-          shippingMethod: selectedShipping?.serviceCode?.startsWith("loggi")
-            ? `Loggi - ${selectedShipping?.service || "Express"}`
-            : selectedShipping?.serviceCode?.startsWith("melhorenvio_")
-              ? `Melhor Envio - ${selectedShipping?.service || ""} [me:${selectedShipping.serviceCode.replace("melhorenvio_", "")}]`
-              : selectedShipping?.service || "PAC",
-          couponCode: appliedCoupon?.code || null,
-          couponDiscount: couponDiscount || 0,
-          cashbackDiscount:
-            useCashback && walletBalance > 0 ? cashbackDiscount : 0,
-          referralCode: referralCode || null,
-          useReferralReward:
-            useReferralReward && (referralRewardData?.hasReward ?? false),
-          referredDiscount: referredFromCodeDiscount,
-        }),
-      });
-
-      if (!res.ok) {
-        throw new Error("Failed to create payment preference");
+  const shippingInfo = savedAddress
+    ? {
+        shippingName:
+          `${savedAddress.firstName} ${savedAddress.lastName}`.trim(),
+        shippingEmail: user!.email,
+        shippingAddress: [savedAddress.address, savedAddress.apartment]
+          .filter(Boolean)
+          .join(", "),
+        shippingCity: savedAddress.city,
+        shippingZip: savedAddress.postalCode,
+        shippingCountry: savedAddress.country,
+        shippingPhone: savedAddress.phone || "",
       }
+    : {
+        shippingName: `${form.firstName.trim()} ${form.lastName.trim()}`.trim(),
+        shippingEmail: form.email.trim(),
+        shippingAddress: form.address.trim(),
+        shippingCity: form.city.trim(),
+        shippingZip: form.zip.trim(),
+        shippingCountry: storeConfig.locale.country,
+        shippingPhone: form.phone.trim(),
+      };
 
-      const data = await res.json();
-      setPreferenceId(data.preferenceId);
-
-      if (data.externalReference) {
-        localStorage.setItem(
-          "emporio-pending-payment",
-          JSON.stringify({
-            externalReference: data.externalReference,
-            shippingInfo,
-            items: items.map((item) => ({
-              productId: item.product.id,
-              productName: item.kit ? item.kit.name : item.product.name,
-              quantity: item.quantity,
-              price: item.kit
-                ? item.kit.promotionPrice &&
-                  parseFloat(item.kit.promotionPrice) > 0
-                  ? item.kit.promotionPrice
-                  : item.kit.price
-                : getItemEffectivePrice(item),
-              selectedSize: item.selectedSize,
-              kitId: item.kitId,
-            })),
-          }),
-        );
-      }
-    } catch (error) {
-      console.error("Error creating preference:", error);
-    } finally {
-      setIsCreatingPreference(false);
-    }
-  };
-
-  useEffect(() => {
-    if (
-      step === "payment" &&
-      mpConfigured &&
-      !preferenceId &&
-      !isCreatingPreference
-    ) {
-      createPreference();
-    }
-  }, [step, mpConfigured, preferenceId, isCreatingPreference]);
-
-  const isFreeShippingByThreshold =
-    shippingConfig?.freeShippingEnabled &&
-    shippingConfig.freeShippingThreshold !== null &&
-    subtotal >= shippingConfig.freeShippingThreshold;
-  const isFreeShippingByCoupon = appliedCoupon?.freeShipping === true;
-  const hasFreeShipping = isFreeShippingByThreshold || isFreeShippingByCoupon;
-  const shippingCost = hasFreeShipping ? 0 : selectedShipping?.price || 0;
-  const walletBalance = wallet?.balance ?? 0;
-  const cashbackEnabled = wallet?.enabled !== false;
-  const cashbackMinPurchase = wallet?.minPurchase ?? 0;
-  const cashbackMaxPct = wallet?.maxDiscountPct ?? 100;
-  // All CRM discounts apply to product subtotal only (not including shipping), matching MercadoPago behavior
-  const productBaseAfterCoupon = Math.max(0, subtotal - couponDiscount);
-  const maxCashbackDiscount = (productBaseAfterCoupon * cashbackMaxPct) / 100;
-  const cashbackDiscount =
-    useCashback && walletBalance > 0 && cashbackEnabled && productBaseAfterCoupon >= cashbackMinPurchase
-      ? Math.min(walletBalance, maxCashbackDiscount)
-      : 0;
-  const baseAfterCashback = Math.max(0, productBaseAfterCoupon - cashbackDiscount);
-  const referralDiscount = (() => {
-    if (!useReferralReward || !referralRewardData?.hasReward) return 0;
-    const minP = referralRewardData.minReferrerPurchase ?? 0;
-    if (baseAfterCashback < minP) return 0;
-    if (referralRewardData.rewardType === "percentage") {
-      return Math.min(
-        baseAfterCashback,
-        (baseAfterCashback * referralRewardData.rewardValue) / 100,
-      );
-    }
-    return Math.min(baseAfterCashback, referralRewardData.rewardValue);
-  })();
-  const baseAfterReferralReward = Math.max(
-    0,
-    baseAfterCashback - referralDiscount,
+  // ---------- Shipping ----------
+  const shipping = useShippingQuotes(
+    items,
+    shippingInfo.shippingZip,
+    step !== "information" && items.length > 0,
   );
-  const referredFromCodeDiscount = (() => {
-    if (!referredDiscountData?.applicable || !referredDiscountData.rewardValue)
-      return 0;
-    if (referredDiscountData.rewardType === "percentage") {
-      return Math.min(
-        baseAfterReferralReward,
-        (baseAfterReferralReward * referredDiscountData.rewardValue) / 100,
-      );
-    }
-    return Math.min(baseAfterReferralReward, referredDiscountData.rewardValue);
-  })();
-  // Shipping is added back after all product discounts
-  const total = Math.max(0, baseAfterReferralReward - referredFromCodeDiscount + shippingCost);
+  const { data: shippingConfig } = useQuery<{
+    freeShippingThreshold: number | null;
+    freeShippingEnabled: boolean;
+  }>({
+    queryKey: ["shipping-config"],
+    queryFn: () =>
+      getJson("/api/store/shipping-config", {
+        freeShippingThreshold: null,
+        freeShippingEnabled: false,
+      }),
+    staleTime: 60000,
+  });
 
-  const validateCoupon = async () => {
-    if (!couponCode.trim()) return;
+  // ---------- Discounts ----------
+  const [couponCode, setCouponCode] = useState("");
+  const [coupon, setCoupon] = useState<AppliedCoupon | null>(null);
+  const [couponDiscount, setCouponDiscount] = useState(0);
+  const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [useCashback, setUseCashback] = useState(false);
+  const [useReferralReward, setUseReferralReward] = useState(false);
+  const [referralCode] = useState(() => localStorage.getItem("referral_code"));
 
+  const { data: wallet } = useQuery<{
+    balance: number;
+    enabled: boolean;
+    minPurchase: number;
+    maxDiscountPct: number;
+  } | null>({
+    queryKey: ["checkout-wallet"],
+    queryFn: () => getJson("/api/cashback/wallet", null),
+    enabled: !!user,
+  });
+  const { data: referralReward } = useQuery<{
+    hasReward: boolean;
+    availableCount: number;
+    rewardType: string;
+    rewardValue: number;
+    minReferrerPurchase: number;
+  } | null>({
+    queryKey: ["referral-preview"],
+    queryFn: () => getJson("/api/referral/preview", null),
+    enabled: !!user,
+  });
+  const { data: welcomeDiscount } = useQuery<{
+    applicable: boolean;
+    rewardType?: string;
+    rewardValue?: number;
+  } | null>({
+    queryKey: ["referral-referred-discount", referralCode],
+    queryFn: () =>
+      getJson(
+        `/api/referral/referred-discount?code=${encodeURIComponent(referralCode!)}`,
+        null,
+      ),
+    enabled: !!user && !!referralCode,
+  });
+
+  const validateCoupon = async (code: string) => {
+    if (!code.trim()) return;
     setIsValidatingCoupon(true);
     setCouponError(null);
-
     try {
       const res = await fetch("/api/coupons/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          code: couponCode.trim(),
+          code: code.trim(),
           cartItems: items.map((item) => ({
             productId: item.product.id,
-            price: item.kit
-              ? item.kit.promotionPrice &&
-                parseFloat(item.kit.promotionPrice) > 0
-                ? item.kit.promotionPrice
-                : item.kit.price
-              : getItemEffectivePrice(item),
+            price: getItemDisplay(item).price.toFixed(2),
             quantity: item.quantity,
             kitId: item.kitId,
           })),
           subtotal: subtotal.toString(),
         }),
       });
-
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.error || "Cupom inválido");
-      }
-
       const data = await res.json();
-      setAppliedCoupon(data.coupon);
+      if (!res.ok) throw new Error(data.error || "Cupom inválido");
+      setCoupon(data.coupon);
       setCouponDiscount(parseFloat(data.discountAmount));
       setCouponCode("");
-      setPreferenceId(null);
     } catch (error: any) {
-      setCouponError(error.message || "Erro ao validar cupom");
+      setCoupon(null);
+      setCouponDiscount(0);
+      setCouponError(error.message || "Não foi possível validar o cupom");
     } finally {
       setIsValidatingCoupon(false);
     }
   };
 
-  const removeCoupon = () => {
-    setAppliedCoupon(null);
-    setCouponDiscount(0);
-    setCouponError(null);
-    setPreferenceId(null);
-  };
+  // The coupon's discount depends on what is in the cart
+  const lines = JSON.stringify(cartLines(items));
+  useEffect(() => {
+    if (coupon) validateCoupon(coupon.code);
+  }, [lines]);
 
-  const calculateShippingOptions = async (destinationZip: string) => {
-    if (!destinationZip || destinationZip.replace(/\D/g, "").length < 8) return;
+  // ---------- Totals ----------
+  const threshold = shippingConfig?.freeShippingEnabled
+    ? shippingConfig.freeShippingThreshold
+    : null;
+  const hasFreeShipping =
+    coupon?.freeShipping === true || (!!threshold && subtotal >= threshold);
+  const shippingCost = hasFreeShipping ? 0 : (shipping.selected?.price ?? 0);
 
-    const cleanZip = destinationZip.replace(/\D/g, "");
-    if (cleanZip === lastCalculatedZip) return;
+  // Discounts apply to the products only, in the same order as on the server
+  const portion = (base: number, type?: string, value = 0) =>
+    Math.min(base, type === "percentage" ? (base * value) / 100 : value);
 
-    setIsCalculatingShipping(true);
-    setShippingError(null);
+  const walletBalance = wallet?.enabled === false ? 0 : (wallet?.balance ?? 0);
+  const cashbackMinimum = wallet?.minPurchase ?? 0;
+  const cashbackMaxPct = wallet?.maxDiscountPct ?? 100;
+  const afterCoupon = Math.max(0, subtotal - couponDiscount);
+  const canUseCashback = walletBalance > 0 && afterCoupon >= cashbackMinimum;
+  const cashbackDiscount =
+    useCashback && canUseCashback
+      ? Math.min(walletBalance, (afterCoupon * cashbackMaxPct) / 100)
+      : 0;
 
-    try {
-      const res = await fetch("/api/shipping/calculate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          destinationZip: cleanZip,
-          items: items.map((item) => ({
-            productId: item.product.id,
-            quantity: item.quantity,
-            kitId: item.kitId || undefined,
-          })),
-        }),
-      });
+  const afterCashback = afterCoupon - cashbackDiscount;
+  const rewardMinimum = referralReward?.minReferrerPurchase ?? 0;
+  const canUseReward =
+    !!referralReward?.hasReward && afterCashback >= rewardMinimum;
+  const rewardDiscount =
+    useReferralReward && referralReward && canUseReward
+      ? portion(
+          afterCashback,
+          referralReward.rewardType,
+          Number(referralReward.rewardValue),
+        )
+      : 0;
 
-      if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.error || "Erro ao calcular frete");
-      }
+  const afterReward = afterCashback - rewardDiscount;
+  const referredDiscount = welcomeDiscount?.applicable
+    ? portion(
+        afterReward,
+        welcomeDiscount.rewardType,
+        Number(welcomeDiscount.rewardValue ?? 0),
+      )
+    : 0;
+  const total = Math.max(0, afterReward - referredDiscount + shippingCost);
 
-      const data = await res.json();
-      setShippingOptions(data.options || []);
-      setLastCalculatedZip(cleanZip);
-
-      if (data.options && data.options.length > 0) {
-        setSelectedShipping(data.options[0]);
-      }
-    } catch (error: any) {
-      setShippingError(error.message || "Erro ao calcular frete");
-      setShippingOptions([]);
-    } finally {
-      setIsCalculatingShipping(false);
-    }
-  };
-
-  const getSelectedAddress = () => {
-    if (!selectedAddressId) return null;
-    return addresses.find((a) => a.id === selectedAddressId);
-  };
-
-  const getShippingInfo = (): ShippingInfo => {
-    if (user && !useNewAddress && selectedAddressId) {
-      const addr = getSelectedAddress();
-      if (addr) {
-        return {
-          shippingName: `${addr.firstName} ${addr.lastName}`,
-          shippingEmail: user.email,
-          shippingAddress: addr.apartment
-            ? `${addr.address}, ${addr.apartment}`
-            : addr.address,
-          shippingCity: addr.city,
-          shippingZip: addr.postalCode,
-          shippingCountry: addr.country,
-          shippingPhone: addr.phone || "",
-        };
-      }
-    }
-    return formData;
-  };
-
-  const createOrderMutation = useMutation({
-    mutationFn: async () => {
-      const shippingInfo = getShippingInfo();
-      const orderItems = items.map((item) => {
-        if (item.kit) {
-          const kitPrice =
-            item.kit.promotionPrice && parseFloat(item.kit.promotionPrice) > 0
-              ? item.kit.promotionPrice
-              : item.kit.price;
-          return {
-            productId: item.product.id,
-            productName: item.kit.name,
-            quantity: item.quantity,
-            price: kitPrice,
-            kitId: item.kitId,
-          };
-        }
-        return {
-          productId: item.product.id,
-          productName: item.product.name,
-          quantity: item.quantity,
-          price: getItemEffectivePrice(item),
-          selectedSize: item.selectedSize,
-        };
-      });
-
-      const endpoint = user ? "/api/orders" : "/api/orders/guest";
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          items: orderItems,
+  // ---------- Payment ----------
+  const { gateway, isSandbox } = useMercadoPago();
+  const isPF = fiscal.personType === "PF";
+  const payment = usePaymentPreference(
+    step === "payment" &&
+      gateway === "ready" &&
+      shipping.selected &&
+      !isValidatingCoupon
+      ? {
+          productIds: cartLines(items),
           shippingInfo,
+          shippingQuote: shipping.selected.quoteToken,
           fiscalData: {
-            personType: fiscalData.personType,
-            cpf: fiscalData.personType === "PF" ? fiscalData.cpf.replace(/\D/g, "") : null,
-            cnpj: fiscalData.personType === "PJ" ? fiscalData.cnpj.replace(/\D/g, "") : null,
-            razaoSocial: fiscalData.personType === "PJ" ? fiscalData.razaoSocial : null,
-            inscricaoEstadual: fiscalData.personType === "PJ" ? fiscalData.inscricaoEstadual : null,
+            personType: fiscal.personType,
+            cpf: isPF ? onlyDigits(fiscal.cpf) : null,
+            cnpj: isPF ? null : onlyDigits(fiscal.cnpj),
+            razaoSocial: isPF ? null : fiscal.razaoSocial,
+            inscricaoEstadual: isPF ? null : fiscal.inscricaoEstadual,
           },
-          totalAmount: total.toString(),
-          cashbackDiscount:
-            cashbackDiscount > 0 ? cashbackDiscount.toString() : undefined,
-          referralCode: referralCode ?? undefined,
-          useReferralReward:
-            useReferralReward && (referralRewardData?.hasReward ?? false),
-          couponCode: appliedCoupon?.code ?? undefined,
-          couponId: appliedCoupon?.id ?? undefined,
-          couponDiscount: couponDiscount > 0 ? couponDiscount : undefined,
-        }),
+          couponCode: coupon?.code ?? null,
+          cashbackDiscount,
+          referralCode,
+          useReferralReward: rewardDiscount > 0,
+          referredDiscount,
+        }
+      : null,
+    () => {
+      toast({
+        title: "O frete foi recalculado",
+        description: "Confira o valor do envio antes de pagar.",
       });
-
-      if (!res.ok) {
-        throw new Error("Failed to create order");
-      }
-
-      return res.json();
+      shipping.recalculate();
+      setStep("shipping");
     },
-    onSuccess: () => {
-      setIsProcessing(false);
-      setIsComplete(true);
-      clearCart();
-    },
-    onError: () => {
-      setIsProcessing(false);
-    },
-  });
+  );
 
-  const handleComplete = () => {
-    setIsProcessing(true);
-    createOrderMutation.mutate();
-  };
+  // Each step starts at its top, and screen readers hear its title
+  const previousStep = useRef(step);
+  useEffect(() => {
+    if (previousStep.current === step) return;
+    previousStep.current = step;
+    window.scrollTo(0, 0);
+    stepTitleRef.current?.focus({ preventScroll: true });
+  }, [step]);
 
-  const isFormValid = () => {
-    if (user && !useNewAddress && selectedAddressId) {
-      return true;
-    }
+  // ---------- Shown instead of the form ----------
+  if (isLoadingUser || isLoadingCart) {
     return (
-      formData.shippingName.trim() !== "" &&
-      formData.shippingEmail.trim() !== "" &&
-      formData.shippingAddress.trim() !== "" &&
-      formData.shippingCity.trim() !== "" &&
-      formData.shippingZip.trim() !== ""
-    );
-  };
-
-  const handleInputChange =
-    (field: keyof ShippingInfo) => (e: React.ChangeEvent<HTMLInputElement>) => {
-      setFormData((prev) => ({ ...prev, [field]: e.target.value }));
-    };
-
-  if (isComplete) {
-    return (
-      <div className="min-h-screen bg-white flex items-center justify-center p-6">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="max-w-md w-full text-center"
-        >
-          <div className="w-20 h-20 bg-green-50 rounded-full flex items-center justify-center mx-auto mb-8 border border-green-200">
-            <Check className="w-10 h-10 text-green-600" />
-          </div>
-          <h1 className="text-4xl font-serif mb-4">Pedido Confirmado</h1>
-          <p className="text-gray-600 mb-8">
-            Obrigado pela sua compra. Você receberá um e-mail de confirmação em
-            breve.
-          </p>
-          <Link href="/">
-            <Button
-              className="bg-black text-white hover:bg-gray-900 rounded-lg h-12 px-8 uppercase tracking-widest font-medium transition-colors"
-              data-testid="button-return-home"
-            >
-              Voltar para a Loja
-            </Button>
-          </Link>
-        </motion.div>
+      <div
+        className="flex min-h-dvh items-center justify-center bg-background"
+        role="status"
+      >
+        <Loader2 className="h-8 w-8 animate-spin text-gold" />
+        <span className="sr-only">Carregando</span>
       </div>
     );
   }
 
   if (items.length === 0) {
     return (
-      <div className="min-h-screen bg-white flex items-center justify-center p-6 text-center">
-        <div>
-          <h1 className="text-2xl font-serif mb-4">Sua sacola está vazia</h1>
-          <Link href="/shop">
-            <Button
-              className="bg-black text-white hover:bg-gray-900 rounded-lg uppercase tracking-widest font-medium transition-colors"
-              data-testid="button-start-shopping"
-            >
-              Começar a Comprar
-            </Button>
+      <StatusPage status="empty" title="Sua sacola está vazia">
+        <p>Escolha seus produtos e volte para finalizar a compra.</p>
+        <Button asChild className="h-12 w-full font-semibold">
+          <Link href="/shop" data-testid="button-start-shopping">
+            Ver a loja
           </Link>
-        </div>
-      </div>
+        </Button>
+      </StatusPage>
     );
   }
 
   if (user && !user.emailVerified) {
-    return (
-      <div className="min-h-screen bg-white flex items-center justify-center p-6">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="max-w-md w-full text-center"
-        >
-          <div className="w-20 h-20 bg-amber-50 rounded-full flex items-center justify-center mx-auto mb-8 border border-amber-200">
-            <AlertCircle className="w-10 h-10 text-amber-600" />
-          </div>
-          <h1 className="text-3xl font-serif mb-4">
-            Verificação de E-mail Necessária
-          </h1>
-          <p className="text-gray-600 mb-6">
-            Para finalizar sua compra, você precisa verificar seu e-mail.
-            Enviamos um link de verificação para <strong>{user.email}</strong>.
-          </p>
-          <p className="text-sm text-gray-500 mb-8">
-            Verifique sua caixa de entrada e pasta de spam. Após verificar,
-            atualize esta página para continuar.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <Button
-              onClick={async () => {
-                try {
-                  const res = await fetch("/api/auth/resend-verification", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({}),
-                    credentials: "include",
-                  });
-                  const data = await res.json();
-                  if (res.ok) {
-                    alert(
-                      "E-mail de verificação reenviado! Verifique sua caixa de entrada.",
-                    );
-                  } else if (data.error === "Este e-mail já foi verificado") {
-                    await queryClient.invalidateQueries({
-                      queryKey: ["currentUser"],
-                    });
-                  }
-                } catch {
-                  console.error("Failed to resend verification email");
-                }
-              }}
-              variant="outline"
-              className="border-amber-500 text-amber-600 hover:bg-amber-50"
-              data-testid="button-resend-verification-checkout"
-            >
-              <Mail className="w-4 h-4 mr-2" />
-              Reenviar E-mail
-            </Button>
-            <Button
-              onClick={async () => {
-                await queryClient.invalidateQueries({
-                  queryKey: ["currentUser"],
-                });
-              }}
-              variant="outline"
-              className="border-gray-300"
-              data-testid="button-refresh-checkout"
-            >
-              Já verifiquei, atualizar
-            </Button>
-            <Link href="/shop">
-              <Button
-                className="bg-black text-white hover:bg-gray-900"
-                data-testid="button-continue-shopping"
-              >
-                Continuar Comprando
-              </Button>
-            </Link>
-          </div>
-        </motion.div>
-      </div>
-    );
+    return <VerifyEmailFirst email={user.email} />;
   }
 
-  const shippingInfo = getShippingInfo();
+  // ---------- Form ----------
+  const text = (key: keyof typeof form) => ({
+    value: form[key],
+    onChange: (e: { target: { value: string } }) =>
+      setForm((prev) => ({ ...prev, [key]: e.target.value })),
+  });
+
+  const goToShipping = (event: FormEvent) => {
+    event.preventDefault();
+    setStep("shipping");
+  };
+
+  const currentStep = STEPS.findIndex((s) => s.key === step);
+
+  const reviewRows: { label: string; value: string; step: Step }[] = [
+    {
+      label: "Contato",
+      value: shippingInfo.shippingEmail,
+      step: "information",
+    },
+    {
+      label: "Enviar para",
+      value: `${shippingInfo.shippingAddress}, ${shippingInfo.shippingCity}`,
+      step: "information",
+    },
+  ];
+  if (step === "payment" && shipping.selected) {
+    reviewRows.push({
+      label: "Envio",
+      value: `${shipping.selected.service} · ${hasFreeShipping ? "Grátis" : currency.format(shipping.selected.price)}`,
+      step: "shipping",
+    });
+  }
+  const review = (
+    <dl className="divide-y divide-border rounded-lg border border-border px-4 text-sm">
+      {reviewRows.map((row) => (
+        <div key={row.label} className="flex items-center gap-3 py-1">
+          <div className="min-w-0 flex-1 py-2">
+            <dt className="text-muted-foreground">{row.label}</dt>
+            <dd className="break-words">{row.value}</dd>
+          </div>
+          <dd>
+            <button
+              onClick={() => setStep(row.step)}
+              className={textButton}
+              aria-label={`Alterar: ${row.label}`}
+            >
+              Alterar
+            </button>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
 
   return (
-    <div className="min-h-screen bg-white flex flex-col lg:flex-row">
-      <div className="flex-1 p-8 lg:p-20 lg:border-r border-gray-100">
-        <Link href="/">
-          <span className="text-2xl font-serif font-bold mb-12 block cursor-pointer hover:opacity-80 transition-opacity">
-            {storeConfig.shortName}
-          </span>
-        </Link>
-
-        <div className="flex items-center gap-2 text-sm mb-12 text-gray-500">
-          <span
-            className={step === "information" ? "text-black font-medium" : ""}
-          >
-            Informações
-          </span>
-          <ChevronRight className="w-4 h-4" />
-          <span className={step === "shipping" ? "text-black font-medium" : ""}>
-            Envio
-          </span>
-          <ChevronRight className="w-4 h-4" />
-          <span className={step === "payment" ? "text-black font-medium" : ""}>
-            Pagamento
-          </span>
+    <div className="min-h-dvh bg-background text-foreground lg:grid lg:grid-cols-[1fr_minmax(24rem,30rem)] lg:grid-rows-[auto_1fr]">
+      <header className="px-5 pt-5 md:px-10 lg:col-start-1 lg:row-start-1 lg:pt-10">
+        <div className={`flex items-center justify-between ${column}`}>
+          <Link href="/">
+            <img
+              src={logoImg}
+              alt={`${storeConfig.name}, página inicial`}
+              width={64}
+              height={64}
+              className="h-16 w-auto"
+            />
+          </Link>
+          <Link href="/shop" className={textButton}>
+            <ArrowLeft className="h-4 w-4" />
+            Voltar para a loja
+          </Link>
         </div>
+        <h1 className="sr-only">Finalizar compra</h1>
+      </header>
 
-        <AnimatePresence mode="wait">
-          {step === "information" && (
-            <motion.div
-              key="info"
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              className="space-y-6 max-w-lg"
-            >
-              {user ? (
-                <>
-                  <div className="flex justify-between items-center mb-6">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-gray-100 rounded-full flex items-center justify-center">
-                        <User className="w-5 h-5 text-gray-600" />
-                      </div>
-                      <div>
-                        <p className="font-medium text-gray-900">
-                          {user.name || user.email}
-                        </p>
-                        <p className="text-sm text-gray-500">{user.email}</p>
-                      </div>
-                    </div>
-                  </div>
+      {/* Summary: folded at the top on the phone, fixed at the side on the computer */}
+      <aside className="mt-5 border-y border-border bg-card lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:mt-0 lg:border-y-0 lg:border-l">
+        <button
+          onClick={() => setIsSummaryOpen((open) => !open)}
+          aria-expanded={isSummaryOpen}
+          aria-controls="order-summary"
+          className="flex min-h-14 w-full items-center justify-between px-5 text-sm md:px-10 lg:hidden"
+          data-testid="button-toggle-summary"
+        >
+          <span className="flex items-center gap-2">
+            Resumo e cupom
+            <ChevronDown
+              className={`h-4 w-4 text-gold transition-transform ${isSummaryOpen ? "rotate-180" : ""}`}
+            />
+          </span>
+          <span className="font-serif text-xl tabular-nums">
+            {currency.format(total)}
+          </span>
+        </button>
 
-                  <h2 className="text-xl font-serif mb-4">
-                    Endereço de Entrega
-                  </h2>
-
-                  {addresses.length > 0 && !useNewAddress ? (
-                    <div className="space-y-3">
-                      <RadioGroup
-                        value={selectedAddressId || ""}
-                        onValueChange={setSelectedAddressId}
-                        className="space-y-3"
-                      >
-                        {addresses.map((address) => (
-                          <div
-                            key={address.id}
-                            className={`border rounded-lg p-4 cursor-pointer transition-all ${
-                              selectedAddressId === address.id
-                                ? "border-black bg-gray-50"
-                                : "border-gray-200 hover:border-gray-400"
-                            }`}
-                            onClick={() => setSelectedAddressId(address.id)}
-                          >
-                            <div className="flex items-start gap-3">
-                              <RadioGroupItem
-                                value={address.id}
-                                id={address.id}
-                                className="mt-1"
-                              />
-                              <div className="flex-1">
-                                <div className="flex items-center gap-2 mb-1">
-                                  <Label
-                                    htmlFor={address.id}
-                                    className="font-medium text-gray-900 cursor-pointer"
-                                  >
-                                    {address.firstName} {address.lastName}
-                                  </Label>
-                                  {address.isDefault && (
-                                    <span className="text-xs bg-black text-white px-2 py-0.5 rounded">
-                                      Padrão
-                                    </span>
-                                  )}
-                                  <span className="text-xs text-gray-500">
-                                    {address.label}
-                                  </span>
-                                </div>
-                                <p className="text-sm text-gray-600">
-                                  {address.address}
-                                  {address.apartment &&
-                                    `, ${address.apartment}`}
-                                </p>
-                                <p className="text-sm text-gray-600">
-                                  {address.city}, {address.postalCode}
-                                </p>
-                                <p className="text-sm text-gray-600">
-                                  {address.country}
-                                </p>
-                                {address.phone && (
-                                  <p className="text-sm text-gray-500 mt-1">
-                                    {address.phone}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </RadioGroup>
-
-                      <button
-                        onClick={() => setUseNewAddress(true)}
-                        className="flex items-center gap-2 text-sm text-gray-600 hover:text-black transition-colors mt-4"
-                        data-testid="button-use-new-address"
-                      >
-                        <Plus className="w-4 h-4" />
-                        Usar outro endereço
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {addresses.length > 0 && (
-                        <button
-                          onClick={() => setUseNewAddress(false)}
-                          className="flex items-center gap-2 text-sm text-gray-600 hover:text-black transition-colors mb-4"
-                          data-testid="button-use-saved-address"
-                        >
-                          <MapPin className="w-4 h-4" />
-                          Usar endereço salvo
-                        </button>
-                      )}
-                      <div className="flex gap-4">
-                        <Input
-                          placeholder="Nome"
-                          value={formData.shippingName.split(" ")[0] || ""}
-                          onChange={(e) =>
-                            setFormData((prev) => ({
-                              ...prev,
-                              shippingName:
-                                `${e.target.value} ${prev.shippingName.split(" ").slice(1).join(" ")}`.trim(),
-                            }))
-                          }
-                          className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                          data-testid="input-firstname"
-                        />
-                        <Input
-                          placeholder="Sobrenome"
-                          value={
-                            formData.shippingName
-                              .split(" ")
-                              .slice(1)
-                              .join(" ") || ""
-                          }
-                          onChange={(e) =>
-                            setFormData((prev) => ({
-                              ...prev,
-                              shippingName:
-                                `${prev.shippingName.split(" ")[0] || ""} ${e.target.value}`.trim(),
-                            }))
-                          }
-                          className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                          data-testid="input-lastname"
-                        />
-                      </div>
-                      <Input
-                        placeholder="Endereço"
-                        value={formData.shippingAddress}
-                        onChange={handleInputChange("shippingAddress")}
-                        className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                        data-testid="input-address"
-                      />
-                      <div className="flex gap-4">
-                        <Input
-                          placeholder="Cidade"
-                          value={formData.shippingCity}
-                          onChange={handleInputChange("shippingCity")}
-                          className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                          data-testid="input-city"
-                        />
-                        <Input
-                          placeholder="CEP"
-                          value={formData.shippingZip}
-                          onChange={handleInputChange("shippingZip")}
-                          className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                          data-testid="input-postal"
-                        />
-                      </div>
-                      <Input
-                        placeholder="País"
-                        value={formData.shippingCountry}
-                        onChange={handleInputChange("shippingCountry")}
-                        className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                        data-testid="input-country"
-                      />
-                      <Input
-                        placeholder="Telefone (opcional)"
-                        value={formData.shippingPhone}
-                        onChange={handleInputChange("shippingPhone")}
-                        className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                        data-testid="input-phone"
-                      />
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  <div className="flex justify-between items-center mb-8">
-                    <h2 className="text-xl font-serif">
-                      Informações de Contato
-                    </h2>
-                    <span className="text-sm text-gray-500">
-                      Já tem conta?{" "}
-                      <Link href="/login">
-                        <span className="underline text-black hover:no-underline cursor-pointer">
-                          Entrar
-                        </span>
-                      </Link>
-                    </span>
-                  </div>
-                  <div className="space-y-4">
-                    <Input
-                      placeholder="E-mail"
-                      type="email"
-                      value={formData.shippingEmail}
-                      onChange={handleInputChange("shippingEmail")}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-email-checkout"
-                    />
-                    <Input
-                      placeholder="Telefone (opcional)"
-                      value={formData.shippingPhone}
-                      onChange={handleInputChange("shippingPhone")}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-phone"
-                    />
-                  </div>
-
-                  <h2 className="text-xl font-serif mt-8 mb-4">
-                    Endereço de Entrega
-                  </h2>
-                  <div className="space-y-4">
-                    <div className="flex gap-4">
-                      <Input
-                        placeholder="Nome"
-                        value={formData.shippingName.split(" ")[0] || ""}
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            shippingName:
-                              `${e.target.value} ${prev.shippingName.split(" ").slice(1).join(" ")}`.trim(),
-                          }))
-                        }
-                        className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                        data-testid="input-firstname"
-                      />
-                      <Input
-                        placeholder="Sobrenome"
-                        value={
-                          formData.shippingName.split(" ").slice(1).join(" ") ||
-                          ""
-                        }
-                        onChange={(e) =>
-                          setFormData((prev) => ({
-                            ...prev,
-                            shippingName:
-                              `${prev.shippingName.split(" ")[0] || ""} ${e.target.value}`.trim(),
-                          }))
-                        }
-                        className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                        data-testid="input-lastname"
-                      />
-                    </div>
-                    <Input
-                      placeholder="Endereço"
-                      value={formData.shippingAddress}
-                      onChange={handleInputChange("shippingAddress")}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-address"
-                    />
-                    <div className="flex gap-4">
-                      <Input
-                        placeholder="Cidade"
-                        value={formData.shippingCity}
-                        onChange={handleInputChange("shippingCity")}
-                        className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                        data-testid="input-city"
-                      />
-                      <Input
-                        placeholder="CEP"
-                        value={formData.shippingZip}
-                        onChange={handleInputChange("shippingZip")}
-                        className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                        data-testid="input-postal"
-                      />
-                    </div>
-                    <Input
-                      placeholder="País"
-                      value={formData.shippingCountry}
-                      onChange={handleInputChange("shippingCountry")}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-country"
-                    />
-                    <Input
-                      placeholder="Telefone (opcional)"
-                      value={formData.shippingPhone}
-                      onChange={handleInputChange("shippingPhone")}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-phone"
-                    />
-                  </div>
-                </>
-              )}
-
-              {/* Fiscal / Nota Fiscal section */}
-              <div className="mt-8 pt-6 border-t border-gray-100">
-                <div className="flex items-center gap-2 mb-5">
-                  <FileText className="w-4 h-4 text-gray-500" />
-                  <h2 className="text-base font-medium text-gray-800">Dados para Nota Fiscal</h2>
-                </div>
-
-                {/* Person type toggle */}
-                <div className="flex gap-2 mb-4">
-                  <button
-                    type="button"
-                    onClick={() => setFiscalData(f => ({ ...f, personType: "PF" }))}
-                    className={`flex-1 py-2.5 px-4 rounded-lg border text-sm font-medium transition-all ${fiscalData.personType === "PF" ? "border-black bg-black text-white" : "border-gray-200 text-gray-600 hover:border-gray-400"}`}
-                    data-testid="button-fiscal-pf"
-                  >
-                    Pessoa Física (CPF)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFiscalData(f => ({ ...f, personType: "PJ" }))}
-                    className={`flex-1 py-2.5 px-4 rounded-lg border text-sm font-medium transition-all flex items-center justify-center gap-1.5 ${fiscalData.personType === "PJ" ? "border-black bg-black text-white" : "border-gray-200 text-gray-600 hover:border-gray-400"}`}
-                    data-testid="button-fiscal-pj"
-                  >
-                    <Building2 className="w-3.5 h-3.5" />
-                    Pessoa Jurídica (CNPJ)
-                  </button>
-                </div>
-
-                {fiscalData.personType === "PF" ? (
-                  <Input
-                    placeholder="CPF (opcional)"
-                    value={fiscalData.cpf}
-                    onChange={e => setFiscalData(f => ({ ...f, cpf: formatCPF(e.target.value) }))}
-                    className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                    data-testid="input-fiscal-cpf"
-                  />
-                ) : (
-                  <div className="space-y-3">
-                    <Input
-                      placeholder="CNPJ"
-                      value={fiscalData.cnpj}
-                      onChange={e => setFiscalData(f => ({ ...f, cnpj: formatCNPJ(e.target.value) }))}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-fiscal-cnpj"
-                    />
-                    <Input
-                      placeholder="Razão Social"
-                      value={fiscalData.razaoSocial}
-                      onChange={e => setFiscalData(f => ({ ...f, razaoSocial: e.target.value }))}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-fiscal-razao-social"
-                    />
-                    <Input
-                      placeholder="Inscrição Estadual (opcional)"
-                      value={fiscalData.inscricaoEstadual}
-                      onChange={e => setFiscalData(f => ({ ...f, inscricaoEstadual: e.target.value }))}
-                      className="rounded-lg border border-gray-300 h-12 focus:border-black focus:ring-1 focus:ring-black"
-                      data-testid="input-fiscal-inscricao-estadual"
-                    />
-                  </div>
-                )}
-              </div>
-
-              <Button
-                onClick={() => {
-                  const info = getShippingInfo();
-                  calculateShippingOptions(info.shippingZip);
-                  setStep("shipping");
-                }}
-                disabled={!isFormValid()}
-                className="w-full bg-black text-white hover:bg-gray-900 rounded-lg h-14 uppercase tracking-widest font-medium transition-colors mt-6 disabled:opacity-50"
-                data-testid="button-continue-shipping"
-              >
-                Continuar para Envio
-              </Button>
-            </motion.div>
-          )}
-
-          {step === "shipping" && (
-            <motion.div
-              key="shipping"
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              className="space-y-6 max-w-lg"
-            >
-              <div className="border border-gray-300 p-4 rounded-lg mb-8 text-sm bg-gray-50">
-                <div className="flex justify-between mb-3">
-                  <span className="text-gray-600 font-medium">Contato</span>
-                  <span className="text-gray-900 truncate max-w-[200px]">
-                    {shippingInfo.shippingEmail}
-                  </span>
-                  <button
-                    onClick={() => setStep("information")}
-                    className="underline text-xs text-black hover:no-underline"
-                  >
-                    Alterar
-                  </button>
-                </div>
-                <Separator className="my-3" />
-                <div className="flex justify-between">
-                  <span className="text-gray-600 font-medium">Enviar para</span>
-                  <span className="text-gray-900 truncate max-w-[200px]">
-                    {shippingInfo.shippingAddress}, {shippingInfo.shippingCity}
-                  </span>
-                  <button
-                    onClick={() => setStep("information")}
-                    className="underline text-xs text-black hover:no-underline"
-                  >
-                    Alterar
-                  </button>
-                </div>
-              </div>
-
-              <h2 className="text-xl font-serif mb-6">Método de Envio</h2>
-
-              {isCalculatingShipping ? (
-                <div className="flex flex-col items-center justify-center py-8">
-                  <Loader2 className="w-8 h-8 animate-spin text-gray-400 mb-4" />
-                  <p className="text-gray-600">Calculando frete...</p>
-                </div>
-              ) : shippingError ? (
-                <div className="border border-red-200 bg-red-50 p-4 rounded-lg">
-                  <p className="text-red-600 text-sm">{shippingError}</p>
-                  <Button
-                    onClick={() =>
-                      calculateShippingOptions(shippingInfo.shippingZip)
-                    }
-                    variant="outline"
-                    className="mt-3 text-sm"
-                  >
-                    Tentar novamente
-                  </Button>
-                </div>
-              ) : shippingOptions.length === 0 ? (
-                <div className="border border-yellow-200 bg-yellow-50 p-4 rounded-lg">
-                  <p className="text-yellow-700 text-sm">
-                    Nenhuma opção de frete disponível para este CEP.
-                  </p>
-                </div>
-              ) : (
-                <RadioGroup
-                  value={selectedShipping?.serviceCode || ""}
-                  onValueChange={(code) => {
-                    const option = shippingOptions.find(
-                      (o) => o.serviceCode === code,
-                    );
-                    if (option) setSelectedShipping(option);
-                  }}
-                  className="space-y-3"
-                >
-                  {shippingOptions.map((option) => (
-                    <div
-                      key={option.serviceCode}
-                      className={`border p-4 rounded-lg flex justify-between items-center cursor-pointer transition-all ${
-                        selectedShipping?.serviceCode === option.serviceCode
-                          ? "border-black bg-black/5"
-                          : "border-gray-200 hover:border-gray-400"
-                      }`}
-                      onClick={() => setSelectedShipping(option)}
-                    >
-                      <div className="flex items-center gap-3">
-                        <RadioGroupItem
-                          value={option.serviceCode}
-                          id={option.serviceCode}
-                        />
-                        <div className="flex items-center gap-3">
-                          {option.companyPicture ? (
-                            <img
-                              src={option.companyPicture}
-                              alt={option.company || option.service}
-                              className="w-10 h-10 object-contain rounded bg-white border border-gray-200 p-1"
-                              loading="lazy"
-                            />
-                          ) : option.serviceCode?.startsWith("loggi") ? (
-                            <div className="w-10 h-10 rounded bg-[#c9a96e]/10 flex items-center justify-center">
-                              <Truck className="w-5 h-5 text-[#c9a96e]" />
-                            </div>
-                          ) : option.service === "SEDEX" ? (
-                            <div className="w-10 h-10 rounded bg-blue-50 flex items-center justify-center">
-                              <Truck className="w-5 h-5 text-blue-600" />
-                            </div>
-                          ) : (
-                            <div className="w-10 h-10 rounded bg-green-50 flex items-center justify-center">
-                              <Package className="w-5 h-5 text-green-600" />
-                            </div>
-                          )}
-                          <div>
-                            <Label
-                              htmlFor={option.serviceCode}
-                              className="font-medium text-gray-900 cursor-pointer flex items-center gap-2 flex-wrap"
-                            >
-                              {option.service}
-                              {option.serviceCode?.startsWith("loggi") && (
-                                <span className="text-[10px] px-1.5 py-0.5 bg-[#c9a96e]/10 text-[#c9a96e] rounded font-semibold uppercase">
-                                  Loggi
-                                </span>
-                              )}
-                              {option.serviceCode?.startsWith(
-                                "melhorenvio_",
-                              ) && (
-                                <span className="text-[10px] px-1.5 py-0.5 bg-emerald-50 text-emerald-700 rounded font-semibold uppercase">
-                                  Melhor Envio
-                                </span>
-                              )}
-                            </Label>
-                            <p className="text-xs text-gray-500 mt-1">
-                              Entrega em {option.deliveryTime}{" "}
-                              {option.deliveryTime === 1
-                                ? "dia útil"
-                                : "dias úteis"}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                      <span className="font-medium text-gray-900">
-                        R$ {option.price.toFixed(2).replace(".", ",")}
-                      </span>
-                    </div>
-                  ))}
-                </RadioGroup>
-              )}
-
-              <div className="flex gap-4 mt-8 pt-6">
-                <button
-                  onClick={() => setStep("information")}
-                  className="text-sm underline text-black hover:no-underline"
-                >
-                  Voltar para informações
-                </button>
-                <Button
-                  onClick={() => setStep("payment")}
-                  disabled={!selectedShipping}
-                  className="flex-1 bg-black text-white hover:bg-gray-900 rounded-lg h-14 uppercase tracking-widest font-medium transition-colors disabled:opacity-50"
-                  data-testid="button-continue-payment"
-                >
-                  Continuar para Pagamento
-                </Button>
-              </div>
-            </motion.div>
-          )}
-
-          {step === "payment" && (
-            <motion.div
-              key="payment"
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              className="space-y-6 max-w-lg"
-            >
-              <div className="border border-gray-300 p-4 rounded-lg mb-8 text-sm bg-gray-50">
-                <div className="flex justify-between mb-3">
-                  <span className="text-gray-600 font-medium">Contato</span>
-                  <span className="text-gray-900 truncate max-w-[200px]">
-                    {shippingInfo.shippingEmail}
-                  </span>
-                  <button
-                    onClick={() => setStep("information")}
-                    className="underline text-xs text-black hover:no-underline"
-                  >
-                    Alterar
-                  </button>
-                </div>
-                <Separator className="my-3" />
-                <div className="flex justify-between mb-3">
-                  <span className="text-gray-600 font-medium">Enviar para</span>
-                  <span className="text-gray-900 truncate max-w-[200px]">
-                    {shippingInfo.shippingAddress}, {shippingInfo.shippingCity}
-                  </span>
-                  <button
-                    onClick={() => setStep("information")}
-                    className="underline text-xs text-black hover:no-underline"
-                  >
-                    Alterar
-                  </button>
-                </div>
-                <Separator className="my-3" />
-                <div className="flex justify-between">
-                  <span className="text-gray-600 font-medium">Método</span>
-                  <span className="text-gray-900">
-                    {selectedShipping
-                      ? hasFreeShipping
-                        ? `${selectedShipping.service} · Grátis`
-                        : `${selectedShipping.service} · R$ ${selectedShipping.price.toFixed(2).replace(".", ",")}`
-                      : "Não selecionado"}
-                  </span>
-                  <button
-                    onClick={() => setStep("shipping")}
-                    className="underline text-xs text-black hover:no-underline"
-                  >
-                    Alterar
-                  </button>
-                </div>
-              </div>
-
-              <h2 className="text-xl font-serif mb-6">Pagamento</h2>
-              <div className="space-y-4">
-                {!mpConfigured ? (
-                  <div className="text-center py-8">
-                    <p className="text-gray-600 mb-4">
-                      Sistema de pagamento não configurado.
-                    </p>
-                    <p className="text-sm text-gray-500">
-                      Entre em contato com o administrador.
-                    </p>
-                  </div>
-                ) : isCreatingPreference ? (
-                  <div className="flex flex-col items-center justify-center py-12">
-                    <Loader2 className="w-8 h-8 animate-spin text-gray-400 mb-4" />
-                    <p className="text-gray-600">Preparando pagamento...</p>
-                  </div>
-                ) : preferenceId && mpInitialized ? (
-                  <>
-                    <div className="border border-gray-200 rounded-lg overflow-hidden bg-white p-4">
-                      <div className="flex items-center gap-3 mb-4">
-                        <div className="flex gap-2 items-center">
-                          <CreditCard className="w-5 h-5 text-blue-600" />
-                          <span className="text-sm font-medium">
-                            Cartão de Crédito/Débito
-                          </span>
-                        </div>
-                        <span className="text-gray-300">|</span>
-                        <div className="flex gap-2 items-center">
-                          <QrCode className="w-5 h-5 text-green-600" />
-                          <span className="text-sm font-medium">PIX</span>
-                        </div>
-                      </div>
-                      <p className="text-sm text-gray-500 mb-4">
-                        Escolha a forma de pagamento que preferir. Você será
-                        redirecionado para o Mercado Pago.
-                      </p>
-                      <div data-testid="mercadopago-wallet">
-                        <Wallet initialization={{ preferenceId }} />
-                      </div>
-                    </div>
-
-                    {mpIsSandbox && (
-                      <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-xs space-y-2">
-                        <p className="font-semibold text-amber-800">
-                          🧪 Modo de teste — cartões válidos para sandbox:
-                        </p>
-                        <div className="text-amber-700 space-y-1">
-                          <p>
-                            <span className="font-medium">Mastercard:</span>{" "}
-                            5031 4332 1540 6351
-                          </p>
-                          <p>
-                            <span className="font-medium">CVV:</span> 123
-                            &nbsp;|&nbsp;{" "}
-                            <span className="font-medium">Vencimento:</span>{" "}
-                            11/30
-                          </p>
-                          <p>
-                            <span className="font-medium">Nome:</span> APRO
-                            &nbsp;|&nbsp;{" "}
-                            <span className="font-medium">CPF:</span>{" "}
-                            123.456.789-09
-                          </p>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex items-center gap-3 text-green-700 text-sm bg-green-50 p-4 rounded-lg border border-green-200">
-                      <ShieldCheck className="w-5 h-5 text-green-600 flex-shrink-0" />
-                      <span className="font-medium">
-                        Pagamento Seguro via Mercado Pago
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-center text-gray-500">
-                      Ao clicar no botão acima, você será redirecionado para
-                      finalizar o pagamento de forma segura.
-                    </p>
-                  </>
-                ) : (
-                  <div className="flex flex-col items-center justify-center py-12">
-                    <Loader2 className="w-8 h-8 animate-spin text-gray-400 mb-4" />
-                    <p className="text-gray-600">
-                      Carregando opções de pagamento...
-                    </p>
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      <div className="w-full lg:w-[450px] bg-gray-50 p-8 lg:p-20 border-l border-gray-200 h-full min-h-screen">
-        <div className="sticky top-20">
-          <div className="space-y-6 mb-8">
+        <div
+          id="order-summary"
+          className={`${isSummaryOpen ? "block" : "hidden"} px-5 pb-6 pt-2 md:px-10 lg:sticky lg:top-0 lg:block lg:max-h-dvh lg:overflow-y-auto lg:p-10`}
+        >
+          <h2 className="mb-5 hidden font-serif text-2xl lg:block">
+            Resumo do pedido
+          </h2>
+          <ul className="space-y-4">
             {items.map((item) => {
-              const isKit = !!item.kit;
-              const displayName = isKit ? item.kit!.name : item.product.name;
-              const displayImage = isKit
-                ? item.kit!.image || item.product.image
-                : item.product.image;
-              const kitPromo =
-                isKit && item.kit!.promotionPrice
-                  ? parseFloat(item.kit!.promotionPrice)
-                  : null;
-              const kitBase = isKit ? parseFloat(item.kit!.price) : 0;
-              // prodBase = variation-specific price (not the single product.price)
-              const _prod = item.product as any;
-              let prodBase = parseFloat(String(item.product.price));
-              if (_prod.sizePrices) {
-                try {
-                  const _sp = JSON.parse(_prod.sizePrices) as Record<string, string>;
-                  const _key = item.selectedSize && _sp[item.selectedSize] ? item.selectedSize : Object.keys(_sp)[0];
-                  if (_key && _sp[_key] && _sp[_key] !== '') prodBase = parseFloat(_sp[_key]);
-                } catch { /* ignore */ }
-              } else if (_prod.displayPrice) {
-                prodBase = parseFloat(_prod.displayPrice);
-              }
-              const prodEffective = item.effectivePrice
-                ? parseFloat(item.effectivePrice)
-                : _prod.promotionPrice && parseFloat(_prod.promotionPrice) > 0
-                  ? parseFloat(_prod.promotionPrice)
-                  : prodBase;
-              const effectivePrice = isKit
-                ? kitPromo && kitPromo > 0
-                  ? kitPromo
-                  : kitBase
-                : prodEffective;
-              const originalPrice = isKit
-                ? kitPromo && kitPromo > 0
-                  ? kitBase
-                  : null
-                : prodEffective < prodBase
-                  ? prodBase
-                  : null;
-
+              const display = getItemDisplay(item);
               return (
-                <div
+                <li
                   key={item.id}
-                  className="flex gap-4 items-center"
+                  className="flex items-center gap-4"
                   data-testid={`checkout-item-${item.kitId || item.product.id}`}
                 >
-                  <div className="relative w-16 h-20 bg-gray-200 rounded-lg overflow-hidden border border-gray-300">
-                    <img
-                      src={displayImage}
-                      alt={displayName}
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="absolute -top-2 -right-2 w-5 h-5 bg-gray-800 text-white text-xs rounded-full flex items-center justify-center font-medium">
-                      {item.quantity}
-                    </span>
-                    {isKit && (
-                      <span className="absolute bottom-0.5 left-0.5 bg-[#c9a96e] rounded px-1 py-0.5 text-[8px] font-bold text-black">
-                        KIT
-                      </span>
+                  <span className="flex h-20 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-md bg-black">
+                    {display.image ? (
+                      <img
+                        src={display.image}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <Package className="h-5 w-5 text-gold/50" />
                     )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-sans text-sm font-medium leading-snug tracking-normal">
+                      {display.name}
+                    </h3>
+                    <p className="mt-0.5 text-sm text-muted-foreground">
+                      {[
+                        display.isKit ? "Kit" : item.selectedSize,
+                        `Qtd. ${item.quantity}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
                   </div>
-                  <div className="flex-1">
-                    <h4 className="font-serif text-sm text-gray-900">
-                      {displayName}
-                    </h4>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-sm font-medium text-gray-900">
-                      R${" "}
-                      {(effectivePrice * item.quantity)
-                        .toFixed(2)
-                        .replace(".", ",")}
-                    </span>
-                    {originalPrice && (
-                      <p className="text-xs line-through text-gray-400">
-                        R${" "}
-                        {(originalPrice * item.quantity)
-                          .toFixed(2)
-                          .replace(".", ",")}
+                  <div className="text-right text-sm tabular-nums">
+                    <p className="font-medium">
+                      {currency.format(display.price * item.quantity)}
+                    </p>
+                    {display.originalPrice && (
+                      <p className="text-muted-foreground line-through">
+                        {currency.format(display.originalPrice * item.quantity)}
                       </p>
                     )}
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
+          </ul>
 
-          <Separator className="my-6" />
-
-          <div className="space-y-3 mb-6">
-            <div className="flex items-center gap-2 text-sm font-medium text-gray-700">
-              <Tag className="w-4 h-4" />
-              <span>Cupom de Desconto</span>
-            </div>
-            {appliedCoupon ? (
-              <div className="flex items-center justify-between bg-green-50 border border-green-200 rounded-lg p-3">
-                <div className="flex items-center gap-2">
-                  <Check className="w-4 h-4 text-green-600" />
-                  <div>
-                    <span className="font-mono font-medium text-green-800">
-                      {appliedCoupon.code}
-                    </span>
-                    <span className="text-green-600 text-sm ml-2">
-                      -
-                      {appliedCoupon.discountType === "percentage"
-                        ? `${parseFloat(appliedCoupon.discountValue)}%`
-                        : `R$ ${parseFloat(appliedCoupon.discountValue).toFixed(2).replace(".", ",")}`}
-                    </span>
-                  </div>
-                </div>
-                <button
-                  onClick={removeCoupon}
-                  className="p-1 text-gray-400 hover:text-red-500 transition-colors"
-                  data-testid="button-remove-coupon"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            ) : (
-              <div className="flex gap-2">
-                <Input
-                  placeholder="Código do cupom"
-                  value={couponCode}
-                  onChange={(e) => {
-                    setCouponCode(e.target.value.toUpperCase());
-                    setCouponError(null);
-                  }}
-                  onKeyPress={(e) => e.key === "Enter" && validateCoupon()}
-                  className="flex-1 rounded-lg border border-gray-300 h-10 focus:border-black focus:ring-1 focus:ring-black font-mono uppercase text-sm"
-                  data-testid="input-coupon-code"
-                />
-                <Button
-                  onClick={validateCoupon}
-                  disabled={isValidatingCoupon || !couponCode.trim()}
-                  className="bg-gray-900 text-white hover:bg-black px-4 h-10 text-sm rounded-lg transition-colors disabled:opacity-50"
-                  data-testid="button-apply-coupon"
-                >
-                  {isValidatingCoupon ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    "Aplicar"
-                  )}
-                </Button>
-              </div>
-            )}
-            {couponError && (
-              <p className="text-red-500 text-xs">{couponError}</p>
-            )}
-          </div>
-
-          {user && walletBalance > 0 && cashbackEnabled && (
-            <div className="space-y-2 mb-6">
-              <div className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                <WalletIcon className="w-4 h-4" />
-                <span>Cashback</span>
-              </div>
-              {cashbackMinPurchase > 0 && productBaseAfterCoupon < cashbackMinPurchase ? (
-                <div className="border rounded-lg p-3 border-gray-200 bg-gray-50 flex items-center justify-between opacity-60">
-                  <div>
-                    <p className="text-sm font-medium text-gray-500">Usar saldo de cashback</p>
-                    <p className="text-xs text-gray-400 mt-0.5">
-                      Saldo disponível: R${" "}
-                      {walletBalance.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                      {" · "}compra mínima de R${" "}
-                      {cashbackMinPurchase.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                    </p>
-                  </div>
-                  <div className="w-5 h-5 rounded border-2 border-gray-300" />
+          <div className="my-6 space-y-5 border-y border-border py-6">
+            <div>
+              <label
+                htmlFor="checkout-coupon"
+                className="mb-2 flex items-center gap-2 text-sm font-medium"
+              >
+                <Tag className="h-4 w-4 text-gold" />
+                Cupom de desconto
+              </label>
+              {coupon ? (
+                <div className="flex items-center justify-between rounded-lg border border-green-500/40 bg-green-500/10 pl-3">
+                  <span className="flex flex-wrap items-center gap-x-2 text-sm text-green-400">
+                    <Check className="h-4 w-4" />
+                    <span className="font-semibold">{coupon.code}</span>
+                    {parseFloat(coupon.discountValue) > 0 &&
+                      (coupon.discountType === "percentage"
+                        ? `${parseFloat(coupon.discountValue)}% de desconto`
+                        : `${currency.format(parseFloat(coupon.discountValue))} de desconto`)}
+                  </span>
+                  <button
+                    onClick={() => {
+                      setCoupon(null);
+                      setCouponDiscount(0);
+                    }}
+                    aria-label="Remover cupom"
+                    className="flex h-11 w-11 flex-shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+                    data-testid="button-remove-coupon"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
               ) : (
-                <div
-                  className={`border rounded-lg p-3 cursor-pointer transition-all flex items-center justify-between ${useCashback ? "border-amber-500 bg-amber-50" : "border-gray-200 hover:border-gray-400"}`}
-                  onClick={() => setUseCashback((v) => !v)}
-                  data-testid="toggle-cashback"
+                <form
+                  className="flex gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    validateCoupon(couponCode);
+                  }}
                 >
-                  <div>
-                    <p
-                      className="text-sm font-medium"
-                      style={{ color: useCashback ? "#b45309" : "#374151" }}
-                    >
-                      Usar saldo de cashback
-                    </p>
-                    <p className="text-xs text-gray-500 mt-0.5">
-                      Saldo disponível: R${" "}
-                      {walletBalance.toLocaleString("pt-BR", {
-                        minimumFractionDigits: 2,
-                      })}
-                      {cashbackMaxPct < 100 && ` · máx. ${cashbackMaxPct}% do valor`}
-                    </p>
-                  </div>
-                  <div
-                    className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors ${useCashback ? "border-amber-500 bg-amber-500" : "border-gray-300"}`}
+                  <Input
+                    id="checkout-coupon"
+                    value={couponCode}
+                    onChange={(e) => {
+                      setCouponCode(e.target.value.toUpperCase());
+                      setCouponError(null);
+                    }}
+                    autoComplete="off"
+                    aria-invalid={!!couponError}
+                    aria-describedby={couponError ? "coupon-error" : undefined}
+                    className="h-11 flex-1 bg-background md:h-11"
+                    data-testid="input-coupon-code"
+                  />
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    disabled={isValidatingCoupon || !couponCode.trim()}
+                    className="h-11"
+                    data-testid="button-apply-coupon"
                   >
-                    {useCashback && <Check className="w-3 h-3 text-white" />}
-                  </div>
-                </div>
+                    {isValidatingCoupon ? "Validando..." : "Aplicar"}
+                  </Button>
+                </form>
+              )}
+              {couponError && (
+                <p
+                  id="coupon-error"
+                  role="alert"
+                  className="mt-2 text-sm text-red-400"
+                >
+                  {couponError}
+                </p>
               )}
             </div>
-          )}
 
-          {user &&
-            referredDiscountData?.applicable &&
-            referredDiscountData.rewardValue &&
-            referredDiscountData.rewardValue > 0 && (
-              <div
-                className="mb-4 rounded-lg p-3 flex items-start gap-2.5"
-                style={{
-                  backgroundColor: "rgba(22,163,74,0.08)",
-                  border: "1px solid rgba(22,163,74,0.25)",
-                }}
+            {walletBalance > 0 && (
+              <DiscountToggle
+                icon={WalletIcon}
+                title="Usar saldo de cashback"
+                checked={cashbackDiscount > 0}
+                disabled={!canUseCashback}
+                onToggle={() => setUseCashback((value) => !value)}
+                testId="toggle-cashback"
               >
-                <Gift
-                  className="w-4 h-4 mt-0.5 flex-shrink-0"
-                  style={{ color: "#16a34a" }}
-                />
-                <div>
-                  <p
-                    className="text-sm font-medium"
-                    style={{ color: "#16a34a" }}
-                  >
-                    Desconto de boas-vindas aplicado!
-                  </p>
-                  <p className="text-xs mt-0.5" style={{ color: "#15803d" }}>
-                    {referredDiscountData.rewardType === "percentage"
-                      ? `${referredDiscountData.rewardValue}% de desconto`
-                      : `R$ ${Number(referredDiscountData.rewardValue).toFixed(2).replace(".", ",")} de desconto`}{" "}
-                    na sua primeira compra via indicação
-                  </p>
-                </div>
-              </div>
+                Saldo disponível: {currency.format(walletBalance)}
+                {!canUseCashback
+                  ? ` · compra mínima de ${currency.format(cashbackMinimum)}`
+                  : cashbackMaxPct < 100 && ` · máx. ${cashbackMaxPct}% do valor`}
+              </DiscountToggle>
             )}
 
-          {user && referralRewardData?.hasReward && (
-            <div className="space-y-2 mb-6">
-              <div className="flex items-center gap-2 text-sm font-medium text-gray-700">
-                <Gift className="w-4 h-4" />
-                <span>Créditos de Indicação</span>
-                {(referralRewardData.availableCount ?? 0) > 1 && (
-                  <span className="text-xs font-medium px-1.5 py-0.5 rounded-full text-white" style={{ backgroundColor: '#c9a96e' }}>
-                    {referralRewardData.availableCount} disponíveis
-                  </span>
-                )}
-              </div>
-              <div
-                className={`border rounded-lg p-3 cursor-pointer transition-all flex items-center justify-between ${useReferralReward ? "border-green-500 bg-green-50" : "border-gray-200 hover:border-gray-400"}`}
-                onClick={() => setUseReferralReward((v) => !v)}
-                data-testid="toggle-referral-reward"
+            {referralReward?.hasReward && (
+              <DiscountToggle
+                icon={Gift}
+                title="Usar 1 crédito de indicação nesta compra"
+                checked={rewardDiscount > 0}
+                disabled={!canUseReward}
+                onToggle={() => setUseReferralReward((value) => !value)}
+                testId="toggle-referral-reward"
               >
-                <div>
-                  <p
-                    className="text-sm font-medium"
-                    style={{ color: useReferralReward ? "#16a34a" : "#374151" }}
-                  >
-                    Usar 1 crédito de indicação nesta compra
-                  </p>
-                  <p className="text-xs text-gray-500 mt-0.5">
-                    {referralRewardData.rewardType === "percentage"
-                      ? `${referralRewardData.rewardValue}% de desconto`
-                      : `R$ ${Number(referralRewardData.rewardValue).toFixed(2).replace(".", ",")} de desconto`}
-                    {referralRewardData.minReferrerPurchase > 0 &&
-                      ` · compra mínima R$ ${Number(referralRewardData.minReferrerPurchase).toFixed(2).replace(".", ",")}`}
-                    {(referralRewardData.availableCount ?? 0) > 1 &&
-                      ` · restam ${(referralRewardData.availableCount ?? 0) - 1} crédito${(referralRewardData.availableCount ?? 0) - 1 > 1 ? 's' : ''} após esta compra`}
-                  </p>
-                </div>
-                <div
-                  className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors ${useReferralReward ? "border-green-500 bg-green-500" : "border-gray-300"}`}
-                >
-                  {useReferralReward && (
-                    <Check className="w-3 h-3 text-white" />
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+                {referralReward.rewardType === "percentage"
+                  ? `${referralReward.rewardValue}% de desconto`
+                  : `${currency.format(Number(referralReward.rewardValue))} de desconto`}
+                {rewardMinimum > 0 &&
+                  ` · compra mínima de ${currency.format(rewardMinimum)}`}
+                {referralReward.availableCount > 1 &&
+                  ` · ${referralReward.availableCount} créditos disponíveis`}
+              </DiscountToggle>
+            )}
 
-          <div className="space-y-2 text-sm">
-            <div className="flex justify-between">
-              <span className="text-gray-700">Subtotal</span>
-              <span className="text-gray-900 font-medium">
-                R$ {subtotal.toFixed(2).replace(".", ",")}
-              </span>
-            </div>
-            {couponDiscount > 0 && (
-              <div className="flex justify-between text-green-600">
-                <span>Desconto ({appliedCoupon?.code})</span>
-                <span className="font-medium">
-                  -R$ {couponDiscount.toFixed(2).replace(".", ",")}
-                </span>
-              </div>
-            )}
-            {cashbackDiscount > 0 && (
-              <div
-                className="flex justify-between"
-                style={{ color: "#b45309" }}
-              >
-                <span>Cashback usado</span>
-                <span className="font-medium">
-                  -R$ {cashbackDiscount.toFixed(2).replace(".", ",")}
-                </span>
-              </div>
-            )}
-            {referralDiscount > 0 && (
-              <div
-                className="flex justify-between"
-                style={{ color: "#16a34a" }}
-              >
-                <span>Desconto de indicação</span>
-                <span className="font-medium">
-                  -R$ {referralDiscount.toFixed(2).replace(".", ",")}
-                </span>
-              </div>
-            )}
-            {referredFromCodeDiscount > 0 && (
-              <div
-                className="flex justify-between"
-                style={{ color: "#16a34a" }}
-              >
-                <span>Desconto de boas-vindas</span>
-                <span className="font-medium">
-                  -R$ {referredFromCodeDiscount.toFixed(2).replace(".", ",")}
-                </span>
-              </div>
-            )}
-            <div className="flex justify-between">
-              <span className="text-gray-700">Frete</span>
-              <span
-                className={`font-medium ${hasFreeShipping ? "text-green-600" : "text-gray-900"}`}
-              >
-                {!selectedShipping && step === "information"
-                  ? "Calcular no próximo passo"
-                  : hasFreeShipping
-                    ? "Grátis"
-                    : `R$ ${shippingCost.toFixed(2).replace(".", ",")}`}
-              </span>
-            </div>
-            {hasFreeShipping && (
-              <p className="text-xs text-green-600 mt-1">
-                {isFreeShippingByCoupon
-                  ? `Frete grátis pelo cupom ${appliedCoupon?.code}`
-                  : `Frete grátis para compras acima de R$ ${shippingConfig?.freeShippingThreshold?.toFixed(2).replace(".", ",")}`}
+            {referredDiscount > 0 && (
+              <p className="flex items-start gap-2 text-sm text-green-400">
+                <Gift className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                Desconto de boas-vindas aplicado na sua primeira compra via
+                indicação
               </p>
             )}
           </div>
 
-          <Separator className="my-6" />
-
-          <div className="flex justify-between items-center">
-            <span className="text-lg font-serif text-gray-900">Total</span>
-            <div className="flex items-baseline gap-2">
-              <span className="text-xs text-gray-500 font-medium">BRL</span>
-              <span className="text-2xl font-serif text-gray-900">
-                R$ {total.toFixed(2).replace(".", ",")}
-              </span>
+          <dl className="space-y-2 text-sm tabular-nums">
+            <Amount label="Subtotal" value={currency.format(subtotal)} />
+            {couponDiscount > 0 && (
+              <Amount
+                discount
+                label={`Cupom ${coupon?.code}`}
+                value={`-${currency.format(couponDiscount)}`}
+              />
+            )}
+            {cashbackDiscount > 0 && (
+              <Amount
+                discount
+                label="Cashback usado"
+                value={`-${currency.format(cashbackDiscount)}`}
+              />
+            )}
+            {rewardDiscount > 0 && (
+              <Amount
+                discount
+                label="Desconto de indicação"
+                value={`-${currency.format(rewardDiscount)}`}
+              />
+            )}
+            {referredDiscount > 0 && (
+              <Amount
+                discount
+                label="Desconto de boas-vindas"
+                value={`-${currency.format(referredDiscount)}`}
+              />
+            )}
+            <Amount
+              label="Frete"
+              discount={hasFreeShipping}
+              value={
+                hasFreeShipping
+                  ? "Grátis"
+                  : shipping.selected
+                    ? currency.format(shippingCost)
+                    : step === "information"
+                      ? "No próximo passo"
+                      : "A calcular"
+              }
+            />
+            <div className="flex items-baseline justify-between border-t border-border pt-4">
+              <dt className="font-serif text-lg">Total</dt>
+              <dd className="font-serif text-3xl text-gold" data-testid="text-total">
+                {currency.format(total)}
+              </dd>
             </div>
-          </div>
+          </dl>
         </div>
-      </div>
+      </aside>
+
+      <main className="px-5 pb-20 pt-6 md:px-10 lg:col-start-1 lg:row-start-2">
+        <div className={column}>
+          <ol
+            className="mb-8 flex items-center gap-2 text-sm"
+            aria-label="Etapas da compra"
+          >
+            {STEPS.map((s, i) => (
+              <li
+                key={s.key}
+                aria-current={s.key === step ? "step" : undefined}
+                className="flex flex-1 flex-col gap-2"
+              >
+                <span
+                  className={`h-0.5 ${i <= currentStep ? "bg-gold" : "bg-border"}`}
+                />
+                <span
+                  className={
+                    s.key === step
+                      ? "font-medium text-gold"
+                      : "text-muted-foreground"
+                  }
+                >
+                  {s.label}
+                </span>
+              </li>
+            ))}
+          </ol>
+
+          {step === "information" && (
+            <form onSubmit={goToShipping} className="space-y-10">
+              {!user && (
+                <section className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-x-4">
+                    <h2 ref={stepTitleRef} tabIndex={-1} className={stepTitle}>
+                      Contato
+                    </h2>
+                    <p className="text-sm text-muted-foreground">
+                      Já tem conta?{" "}
+                      <Link
+                        href="/login?voltar=checkout"
+                        className={textButton}
+                      >
+                        Entrar
+                      </Link>
+                    </p>
+                  </div>
+                  <Field
+                    id="checkout-email"
+                    label="E-mail"
+                    hint="Você recebe aqui os dados do pedido."
+                    type="email"
+                    autoComplete="email"
+                    required
+                    {...text("email")}
+                    data-testid="input-email-checkout"
+                  />
+                </section>
+              )}
+
+              <section className="space-y-4">
+                <h2
+                  ref={user ? stepTitleRef : undefined}
+                  tabIndex={-1}
+                  className={stepTitle}
+                >
+                  Endereço de entrega
+                </h2>
+                {user && (
+                  <p className="break-words text-sm text-muted-foreground">
+                    Comprando como {user.email}
+                  </p>
+                )}
+
+                {savedAddress ? (
+                  <>
+                    <RadioGroup
+                      value={savedAddress.id}
+                      onValueChange={setSelectedAddressId}
+                      aria-label="Endereços salvos"
+                      className="gap-3"
+                    >
+                      {addresses.map((address) => (
+                        <label
+                          key={address.id}
+                          className={`flex cursor-pointer items-start gap-3 ${choice(savedAddress.id === address.id)}`}
+                        >
+                          <RadioGroupItem
+                            value={address.id}
+                            className="mt-0.5"
+                          />
+                          <span className="min-w-0 flex-1 text-sm">
+                            <span className="block font-medium">
+                              {address.firstName} {address.lastName}
+                              <span className="ml-2 font-normal text-muted-foreground">
+                                {address.label}
+                                {address.isDefault && " · Padrão"}
+                              </span>
+                            </span>
+                            <span className="mt-1 block text-muted-foreground">
+                              {[address.address, address.apartment]
+                                .filter(Boolean)
+                                .join(", ")}
+                              <br />
+                              {address.city}, {address.postalCode}
+                            </span>
+                          </span>
+                        </label>
+                      ))}
+                    </RadioGroup>
+                    <button
+                      type="button"
+                      onClick={() => setWantsNewAddress(true)}
+                      className={textButton}
+                      data-testid="button-use-new-address"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Usar outro endereço
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {addresses.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setWantsNewAddress(false)}
+                        className={textButton}
+                        data-testid="button-use-saved-address"
+                      >
+                        <MapPin className="h-4 w-4" />
+                        Usar endereço salvo
+                      </button>
+                    )}
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field
+                        id="checkout-first-name"
+                        label="Nome"
+                        autoComplete="given-name"
+                        required
+                        {...text("firstName")}
+                        data-testid="input-firstname"
+                      />
+                      <Field
+                        id="checkout-last-name"
+                        label="Sobrenome"
+                        autoComplete="family-name"
+                        required
+                        {...text("lastName")}
+                        data-testid="input-lastname"
+                      />
+                    </div>
+                    <Field
+                      id="checkout-zip"
+                      label="CEP"
+                      autoComplete="postal-code"
+                      inputMode="numeric"
+                      placeholder="00000-000"
+                      pattern="\d{5}-?\d{3}"
+                      title="CEP com 8 números"
+                      required
+                      value={form.zip}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          zip: formatZip(e.target.value),
+                        }))
+                      }
+                      data-testid="input-postal"
+                    />
+                    <Field
+                      id="checkout-address"
+                      label="Endereço"
+                      hint="Rua, número, complemento e bairro."
+                      autoComplete="street-address"
+                      required
+                      {...text("address")}
+                      data-testid="input-address"
+                    />
+                    <Field
+                      id="checkout-city"
+                      label="Cidade"
+                      autoComplete="address-level2"
+                      required
+                      {...text("city")}
+                      data-testid="input-city"
+                    />
+                    <Field
+                      id="checkout-phone"
+                      label="Telefone (opcional)"
+                      type="tel"
+                      autoComplete="tel"
+                      {...text("phone")}
+                      data-testid="input-phone"
+                    />
+                  </>
+                )}
+              </section>
+
+              <section className="space-y-4">
+                <h2 className="font-serif text-2xl">Dados para nota fiscal</h2>
+                <div
+                  className="grid gap-3 sm:grid-cols-2"
+                  role="group"
+                  aria-label="Tipo de pessoa"
+                >
+                  {(
+                    [
+                      ["PF", "Pessoa Física (CPF)", "button-fiscal-pf"],
+                      ["PJ", "Pessoa Jurídica (CNPJ)", "button-fiscal-pj"],
+                    ] as const
+                  ).map(([type, label, testId]) => (
+                    <button
+                      key={type}
+                      type="button"
+                      aria-pressed={fiscal.personType === type}
+                      onClick={() =>
+                        setFiscal((f) => ({ ...f, personType: type }))
+                      }
+                      className={`min-h-12 rounded-lg border px-4 text-sm font-medium transition-colors ${
+                        fiscal.personType === type
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-input hover:border-primary/60"
+                      }`}
+                      data-testid={testId}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {isPF ? (
+                  <Field
+                    id="checkout-cpf"
+                    label="CPF (opcional)"
+                    inputMode="numeric"
+                    placeholder="000.000.000-00"
+                    value={fiscal.cpf}
+                    onChange={(e) =>
+                      setFiscal((f) => ({
+                        ...f,
+                        cpf: formatCPF(e.target.value),
+                      }))
+                    }
+                    data-testid="input-fiscal-cpf"
+                  />
+                ) : (
+                  <>
+                    <Field
+                      id="checkout-cnpj"
+                      label="CNPJ"
+                      inputMode="numeric"
+                      placeholder="00.000.000/0000-00"
+                      value={fiscal.cnpj}
+                      onChange={(e) =>
+                        setFiscal((f) => ({
+                          ...f,
+                          cnpj: formatCNPJ(e.target.value),
+                        }))
+                      }
+                      data-testid="input-fiscal-cnpj"
+                    />
+                    <Field
+                      id="checkout-company"
+                      label="Razão Social"
+                      autoComplete="organization"
+                      value={fiscal.razaoSocial}
+                      onChange={(e) =>
+                        setFiscal((f) => ({ ...f, razaoSocial: e.target.value }))
+                      }
+                      data-testid="input-fiscal-razao-social"
+                    />
+                    <Field
+                      id="checkout-state-id"
+                      label="Inscrição Estadual (opcional)"
+                      value={fiscal.inscricaoEstadual}
+                      onChange={(e) =>
+                        setFiscal((f) => ({
+                          ...f,
+                          inscricaoEstadual: e.target.value,
+                        }))
+                      }
+                      data-testid="input-fiscal-inscricao-estadual"
+                    />
+                  </>
+                )}
+              </section>
+
+              <Button
+                type="submit"
+                className={mainButton}
+                data-testid="button-continue-shipping"
+              >
+                Continuar para o envio
+              </Button>
+            </form>
+          )}
+
+          {step === "shipping" && (
+            <div className="space-y-6">
+              {review}
+              <h2 ref={stepTitleRef} tabIndex={-1} className={stepTitle}>
+                Método de envio
+              </h2>
+
+              {shipping.isLoading ? (
+                <Waiting text="Calculando frete..." />
+              ) : shipping.error ? (
+                <Problem
+                  text={shipping.error}
+                  action="Tentar novamente"
+                  onAction={shipping.recalculate}
+                />
+              ) : shipping.options.length === 0 ? (
+                <Problem
+                  text="Nenhuma opção de frete disponível para este CEP."
+                  action="Alterar endereço"
+                  onAction={() => setStep("information")}
+                />
+              ) : (
+                <RadioGroup
+                  value={shipping.selected?.serviceCode ?? ""}
+                  onValueChange={shipping.select}
+                  aria-label="Opções de envio"
+                  className="gap-3"
+                >
+                  {shipping.options.map((option) => (
+                    <label
+                      key={option.serviceCode}
+                      className={`flex cursor-pointer items-center gap-3 ${choice(shipping.selected?.serviceCode === option.serviceCode)}`}
+                    >
+                      <RadioGroupItem value={option.serviceCode} />
+                      <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded bg-white">
+                        {option.companyPicture ? (
+                          <img
+                            src={option.companyPicture}
+                            alt=""
+                            className="h-full w-full object-contain p-1"
+                          />
+                        ) : (
+                          <Truck className="h-5 w-5 text-black" />
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1 text-sm">
+                        <span className="block font-medium">
+                          {[option.company, option.service]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                        <span className="block text-muted-foreground">
+                          Entrega em {option.deliveryTime}{" "}
+                          {option.deliveryTime === 1 ? "dia útil" : "dias úteis"}
+                        </span>
+                      </span>
+                      <span className="text-sm font-medium tabular-nums">
+                        {hasFreeShipping
+                          ? "Grátis"
+                          : currency.format(option.price)}
+                      </span>
+                    </label>
+                  ))}
+                </RadioGroup>
+              )}
+
+              <div className="space-y-2 pt-2">
+                <Button
+                  onClick={() => setStep("payment")}
+                  disabled={!shipping.selected || shipping.isLoading}
+                  className={mainButton}
+                  data-testid="button-continue-payment"
+                >
+                  Continuar para o pagamento
+                </Button>
+                <button
+                  onClick={() => setStep("information")}
+                  className={textButton}
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  Voltar para informações
+                </button>
+              </div>
+            </div>
+          )}
+
+          {step === "payment" && (
+            <div className="space-y-6">
+              {review}
+              <h2 ref={stepTitleRef} tabIndex={-1} className={stepTitle}>
+                Pagamento
+              </h2>
+
+              {gateway === "unavailable" ? (
+                <div className={`${card} border-input text-sm`}>
+                  <p className="mb-3">
+                    O pagamento pelo site está indisponível agora. Fale com a
+                    loja para concluir a compra.
+                  </p>
+                  <Button asChild variant="outline" className="h-11">
+                    <a
+                      href={whatsappLink(
+                        "Olá! Não consegui pagar meu pedido pelo site.",
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Falar no WhatsApp
+                    </a>
+                  </Button>
+                </div>
+              ) : payment.error ? (
+                <Problem
+                  text={payment.error}
+                  action="Tentar novamente"
+                  onAction={payment.retry}
+                />
+              ) : payment.preferenceId ? (
+                <div className={`${card} space-y-4 border-input`}>
+                  <p className="text-sm text-muted-foreground">
+                    Você será levado ao Mercado Pago para pagar com PIX, cartão
+                    ou outra forma de sua preferência.
+                  </p>
+                  <MercadoPagoButton
+                    key={payment.preferenceId}
+                    preferenceId={payment.preferenceId}
+                    paymentUrl={payment.paymentUrl}
+                  />
+                  <p className="flex items-center gap-2 text-sm text-green-400">
+                    <ShieldCheck className="h-5 w-5 flex-shrink-0" />
+                    Pagamento seguro via Mercado Pago
+                  </p>
+                </div>
+              ) : (
+                <Waiting text="Preparando pagamento..." />
+              )}
+
+              {isSandbox && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">
+                  <p className="font-semibold">Modo de teste</p>
+                  <p>
+                    Mastercard 5031 4332 1540 6351, CVV 123, vencimento 11/30,
+                    nome APRO, CPF 123.456.789-09
+                  </p>
+                </div>
+              )}
+
+              <button onClick={() => setStep("shipping")} className={textButton}>
+                <ArrowLeft className="h-4 w-4" />
+                Voltar para o envio
+              </button>
+            </div>
+          )}
+        </div>
+      </main>
     </div>
+  );
+}
+
+/** Signed-in customers can only buy after confirming their e-mail. */
+function VerifyEmailFirst({ email }: { email: string }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [isSending, setIsSending] = useState(false);
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: ["currentUser"] });
+
+  const resend = async () => {
+    setIsSending(true);
+    try {
+      const res = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast({
+          title: "E-mail reenviado",
+          description: "Verifique sua caixa de entrada e a pasta de spam.",
+        });
+      } else if (data.error === "Este e-mail já foi verificado") {
+        await refresh();
+      } else {
+        throw new Error(data.error);
+      }
+    } catch (error: any) {
+      toast({
+        title: "O e-mail não foi enviado",
+        description: error.message || "Tente novamente em instantes.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  return (
+    <StatusPage status="pending" title="Verifique seu e-mail">
+      <p>
+        Para finalizar sua compra, abra o link que enviamos para{" "}
+        <span className="break-words font-medium text-foreground">{email}</span>.
+        Ele pode estar na pasta de spam.
+      </p>
+      <div className="space-y-3 pt-2">
+        <Button
+          onClick={refresh}
+          className="h-12 w-full font-semibold"
+          data-testid="button-refresh-checkout"
+        >
+          Já verifiquei, continuar
+        </Button>
+        <Button
+          onClick={resend}
+          disabled={isSending}
+          variant="outline"
+          className="h-12 w-full text-foreground"
+          data-testid="button-resend-verification-checkout"
+        >
+          {isSending ? "Enviando..." : "Reenviar e-mail"}
+        </Button>
+        <Link
+          href="/shop"
+          className={textButton}
+          data-testid="button-continue-shopping"
+        >
+          Continuar comprando
+        </Link>
+      </div>
+    </StatusPage>
+  );
+}
+
+function Amount({
+  label,
+  value,
+  discount = false,
+}: {
+  label: string;
+  value: string;
+  discount?: boolean;
+}) {
+  return (
+    <div
+      className={`flex justify-between gap-4 ${discount ? "text-green-400" : ""}`}
+    >
+      <dt className={discount ? "" : "text-muted-foreground"}>{label}</dt>
+      <dd className="font-medium">{value}</dd>
+    </div>
+  );
+}
+
+function Waiting({ text }: { text: string }) {
+  return (
+    <p
+      role="status"
+      className="flex items-center gap-3 py-8 text-muted-foreground"
+    >
+      <Loader2 className="h-5 w-5 animate-spin text-gold" />
+      {text}
+    </p>
+  );
+}
+
+function Problem({
+  text,
+  action,
+  onAction,
+}: {
+  text: string;
+  action: string;
+  onAction: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="rounded-lg border border-red-500/40 bg-red-500/10 p-4"
+    >
+      <p className="mb-3 text-sm text-red-300">{text}</p>
+      <Button variant="outline" onClick={onAction} className="h-11">
+        {action}
+      </Button>
+    </div>
+  );
+}
+
+function DiscountToggle({
+  icon: Icon,
+  title,
+  checked,
+  disabled,
+  onToggle,
+  testId,
+  children,
+}: {
+  icon: typeof Gift;
+  title: string;
+  checked: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+  testId: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={onToggle}
+      className={`flex w-full items-center gap-3 text-left disabled:cursor-not-allowed ${choice(checked)}`}
+      data-testid={testId}
+    >
+      <Icon className="h-4 w-4 flex-shrink-0 text-gold" />
+      <span className="min-w-0 flex-1 text-sm">
+        <span
+          className={`block font-medium ${disabled ? "text-muted-foreground" : ""}`}
+        >
+          {title}
+        </span>
+        <span className="block text-muted-foreground">{children}</span>
+      </span>
+      <span
+        className={`flex h-5 w-5 flex-shrink-0 items-center justify-center rounded border-2 ${
+          checked ? "border-gold bg-gold text-black" : "border-input"
+        }`}
+      >
+        {checked && <Check className="h-3 w-3" strokeWidth={3} />}
+      </span>
+    </button>
   );
 }

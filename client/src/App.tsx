@@ -1,4 +1,6 @@
-import { Switch, Route } from "wouter";
+import { lazy, Suspense, useLayoutEffect } from "react";
+import { Switch, Route, useLocation } from "wouter";
+import { MotionConfig } from "framer-motion";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -31,21 +33,6 @@ import VerifyEmailPage from "@/pages/verify-email";
 import ForgotPasswordPage from "@/pages/forgot-password";
 import ResetPasswordPage from "@/pages/reset-password";
 
-// Admin Pages
-import AdminDashboard from "@/pages/admin/dashboard";
-import AdminGroups from "@/pages/admin/groups";
-import AdminCollections from "@/pages/admin/collections";
-import AdminProducts from "@/pages/admin/products";
-import AdminKits from "@/pages/admin/kits";
-import AdminPayments from "@/pages/admin/payments";
-import AdminCoupons from "@/pages/admin/coupons";
-import AdminPromotions from "@/pages/admin/promotions";
-import AdminCashback from "@/pages/admin/cashback";
-import AdminReferral from "@/pages/admin/referral";
-import AdminSupport from "@/pages/admin/support";
-import AdminOrders from "@/pages/admin/orders";
-import AdminSettings from "@/pages/admin/settings";
-
 // Checkout Status Pages
 import CheckoutSuccess from "@/pages/checkout/success";
 import CheckoutFailure from "@/pages/checkout/failure";
@@ -59,6 +46,21 @@ import AccountProfile from "@/pages/account/profile";
 import AccountSupport from "@/pages/account/support";
 import AccountReferral from "@/pages/account/referral";
 import RefLandingPage from "@/pages/ref-landing";
+
+// Admin pages are only downloaded by whoever opens the admin
+const AdminDashboard = lazy(() => import("@/pages/admin/dashboard"));
+const AdminGroups = lazy(() => import("@/pages/admin/groups"));
+const AdminCollections = lazy(() => import("@/pages/admin/collections"));
+const AdminProducts = lazy(() => import("@/pages/admin/products"));
+const AdminKits = lazy(() => import("@/pages/admin/kits"));
+const AdminPayments = lazy(() => import("@/pages/admin/payments"));
+const AdminCoupons = lazy(() => import("@/pages/admin/coupons"));
+const AdminPromotions = lazy(() => import("@/pages/admin/promotions"));
+const AdminCashback = lazy(() => import("@/pages/admin/cashback"));
+const AdminReferral = lazy(() => import("@/pages/admin/referral"));
+const AdminSupport = lazy(() => import("@/pages/admin/support"));
+const AdminOrders = lazy(() => import("@/pages/admin/orders"));
+const AdminSettings = lazy(() => import("@/pages/admin/settings"));
 
 function Router() {
   return (
@@ -116,19 +118,43 @@ function Router() {
   );
 }
 
+/** The store is black and gold; the admin keeps its light theme. */
+function ThemeByRoute() {
+  const [location] = useLocation();
+  const isAdmin = location.startsWith("/admin");
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle("dark", !isAdmin);
+  }, [isAdmin]);
+  return null;
+}
+
+function PageLoading() {
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-background" role="status">
+      <span className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+      <span className="sr-only">Carregando</span>
+    </div>
+  );
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <StoreProvider>
         <AuthProvider>
           <CartProvider>
-            <AgeVerification />
-            <ScrollToTop />
-            <Toaster />
-            <EmailVerificationBanner />
-            <CartDrawer />
-            <WhatsAppButton />
-            <Router />
+            <MotionConfig reducedMotion="user">
+              <ThemeByRoute />
+              <AgeVerification />
+              <ScrollToTop />
+              <Toaster />
+              <EmailVerificationBanner />
+              <CartDrawer />
+              <WhatsAppButton />
+              <Suspense fallback={<PageLoading />}>
+                <Router />
+              </Suspense>
+            </MotionConfig>
           </CartProvider>
         </AuthProvider>
       </StoreProvider>

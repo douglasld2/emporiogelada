@@ -27,7 +27,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (user.role === 'admin') {
         navigate('/admin');
       } else {
-        navigate('/');
+        // The checkout sends people here to sign in and come back to it
+        const back = new URLSearchParams(window.location.search).get('voltar');
+        navigate(back === 'checkout' ? '/checkout' : '/');
       }
     } catch (error) {
       throw error;

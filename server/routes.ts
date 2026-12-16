@@ -4,18 +4,39 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import passport from "./auth";
 import { storage } from "./storage";
-import { requireAuth, requireAdmin, requireCustomer, loginRateLimiter, forgotPasswordRateLimiter, registerRateLimiter, couponValidateRateLimiter } from "./middleware";
 import {
-  insertUserSchema,
+  requireAuth,
+  requireAdmin,
+  loginRateLimiter,
+  forgotPasswordRateLimiter,
+  registerRateLimiter,
+  couponValidateRateLimiter,
+  tokenRateLimiter,
+  resendVerificationRateLimiter,
+  shippingRateLimiter,
+  preferenceRateLimiter,
+  paymentVerifyRateLimiter,
+  webhookRateLimiter,
+  supportRateLimiter,
+} from "./middleware";
+import { findPaymentMismatch, withPaymentLock } from "./paymentGuard";
+import { getAppSecret, getPublicBaseUrl } from "./security";
+import {
+  describeShippingMethod,
+  normalizeQuantity,
+  signShippingQuote,
+  verifyShippingQuote,
+} from "./shippingQuote";
+import {
   insertGroupSchema,
   insertCollectionSchema,
   insertProductSchema,
-  insertOrderSchema,
-  insertOrderItemSchema,
   insertAddressSchema,
   insertCouponSchema,
   insertKitSchema,
   insertKitItemSchema,
+  type Order,
+  type Payment,
   type Product,
 } from "@shared/schema";
 import { z } from "zod";
@@ -51,13 +72,6 @@ import {
 } from "./email";
 
 const generateToken = (): string => crypto.randomBytes(32).toString("hex");
-
-const getBaseUrl = (req: any): string => {
-  const protocol = req.headers["x-forwarded-proto"] || req.protocol || "https";
-  const host =
-    req.headers["x-forwarded-host"] || req.headers.host || "localhost:5000";
-  return `${protocol}://${host}`;
-};
 
 const formatCurrency = (value: number | string): string => {
   const numValue = typeof value === "string" ? parseFloat(value) : value;
@@ -392,6 +406,380 @@ const sendSupportNotification = async (
   }
 };
 
+// ─── Payment → order ──────────────────────────────────────────────────────────
+
+type GatewaySnapshot = {
+  id?: string | number | null;
+  status?: string | null;
+  status_detail?: string | null;
+  payment_method_id?: string | null;
+  payment_type_id?: string | null;
+  transaction_amount?: number | null;
+  currency_id?: string | null;
+  external_reference?: string | null;
+  payer?: { email?: string | null } | null;
+};
+
+type SettleResult =
+  | { outcome: "not_found" | "mismatch" | "incomplete" }
+  | { outcome: "not_approved"; status: string }
+  | { outcome: "order"; order: Order; created: boolean };
+
+const savedAmount = (value: unknown, fallback = 0): number =>
+  typeof value === "number" && value >= 0 ? value : fallback;
+
+/**
+ * Applies what Mercado Pago reports to our payment record and, once it is
+ * approved, creates the order exactly once. Shared by the webhook and by the
+ * "success" page, which usually arrive at the same time.
+ */
+async function settlePayment(
+  recordId: string,
+  gateway: GatewaySnapshot | null,
+): Promise<SettleResult> {
+  return withPaymentLock(recordId, async () => {
+    let payment = await storage.getPayment(recordId);
+    if (!payment) return { outcome: "not_found" };
+
+    if (gateway) {
+      const mismatch = findPaymentMismatch(gateway, payment);
+      if (mismatch) {
+        console.error(
+          `[payments] Mercado Pago payment ${gateway.id} refused for record ${payment.id}: ${mismatch} does not match`,
+        );
+        return { outcome: "mismatch" };
+      }
+
+      // A buyer may have several attempts for the same record. A late notice
+      // about a refused attempt must not undo the one that was approved.
+      const staleAttempt =
+        payment.status === "approved" &&
+        gateway.status !== "approved" &&
+        !!payment.mercadoPagoId &&
+        payment.mercadoPagoId !== String(gateway.id);
+
+      if (!staleAttempt) {
+        payment =
+          (await storage.updatePayment(payment.id, {
+            mercadoPagoId: gateway.id ? String(gateway.id) : null,
+            status: gateway.status || "unknown",
+            statusDetail: gateway.status_detail || null,
+            paymentMethod: gateway.payment_method_id || null,
+            paymentType: gateway.payment_type_id || null,
+            payerEmail: gateway.payer?.email || payment.payerEmail,
+          })) ?? payment;
+      }
+    }
+
+    if (payment.orderId) {
+      const existing = await storage.getOrder(payment.orderId);
+      if (existing) {
+        // Only a still-pending order moves forward. Repeated notifications must
+        // not pull a shipped order back to "processing" or resend e-mails.
+        if (payment.status === "approved" && existing.status === "pending") {
+          const updated = await storage.updateOrderStatus(
+            existing.id,
+            "processing",
+          );
+          sendOrderNotifications(existing.id, getPublicBaseUrl(), true).catch(
+            console.error,
+          );
+          return { outcome: "order", order: updated ?? existing, created: false };
+        }
+        return { outcome: "order", order: existing, created: false };
+      }
+    }
+
+    if (payment.status !== "approved") {
+      return { outcome: "not_approved", status: payment.status };
+    }
+
+    const order = await createOrderFromPayment(payment);
+    return order
+      ? { outcome: "order", order, created: true }
+      : { outcome: "incomplete" };
+  });
+}
+
+/** Builds the order from the data saved when the buyer started the payment. */
+async function createOrderFromPayment(payment: Payment): Promise<Order | null> {
+  if (!payment.pendingOrderData) {
+    console.error(`[payments] ${payment.id} approved without order data`);
+    return null;
+  }
+
+  let pending: any;
+  try {
+    pending = JSON.parse(payment.pendingOrderData);
+  } catch {
+    console.error(`[payments] ${payment.id} has unreadable order data`);
+    return null;
+  }
+
+  const { shippingInfo, items, fiscalData } = pending;
+  if (!shippingInfo || !Array.isArray(items) || items.length === 0) {
+    console.error(`[payments] ${payment.id} has incomplete order data`);
+    return null;
+  }
+
+  // Prices were computed by this server (promotions included) when the buyer
+  // started the payment, so they are reused instead of today's catalog price.
+  let itemsTotal = 0;
+  const orderItems: Array<{
+    orderId: string;
+    productId: string;
+    productName: string;
+    quantity: number;
+    price: string;
+    selectedSize: string | null;
+  }> = [];
+  for (const item of items) {
+    const product = await storage.getProduct(item.productId);
+    if (!product) {
+      console.error(
+        `[payments] ${payment.id} approved but product ${item.productId} no longer exists`,
+      );
+      return null;
+    }
+    const quantity = normalizeQuantity(item.quantity);
+    const price = parseFloat(item.price || product.price);
+    itemsTotal += price * quantity;
+    orderItems.push({
+      orderId: "",
+      productId: product.id,
+      productName: item.productName || product.name,
+      quantity,
+      price: price.toFixed(2),
+      selectedSize: item.selectedSize || null,
+    });
+  }
+
+  const subtotal = savedAmount(pending.subtotal) || itemsTotal;
+  const couponDiscount = savedAmount(pending.discountAmount);
+  const cashbackDiscount = savedAmount(pending.cashbackDiscount);
+  const referralReward = savedAmount(pending.referralRewardAmount);
+  const referredDiscount = savedAmount(pending.referredDiscount);
+  const totalDiscount =
+    couponDiscount + cashbackDiscount + referralReward + referredDiscount;
+  const shippingCost = savedAmount(pending.shippingCost, 25);
+  const total = Math.max(0, subtotal - totalDiscount + shippingCost);
+
+  const ownerId: string | null = pending.userId || payment.userId || null;
+  // A guest order still earns cashback when its e-mail belongs to an account
+  // that proved it owns that address.
+  let rewardUserId = ownerId;
+  if (!rewardUserId && shippingInfo.shippingEmail) {
+    const byEmail = await storage.getUserByEmail(shippingInfo.shippingEmail);
+    if (byEmail?.emailVerified) rewardUserId = byEmail.id;
+  }
+
+  const orderData: any = {
+    orderNumber: `${(process.env.ORDER_PREFIX || "EG").toUpperCase()}${Date.now().toString(36).toUpperCase()}`,
+    totalAmount: total.toFixed(2),
+    subtotalAmount: subtotal.toFixed(2),
+    discountAmount: totalDiscount.toFixed(2),
+    couponDiscountAmount: couponDiscount.toFixed(2),
+    cashbackDiscountAmount: cashbackDiscount.toFixed(2),
+    referralDiscountAmount: referralReward.toFixed(2),
+    referredDiscountAmount: referredDiscount.toFixed(2),
+    couponCode: pending.couponCode || null,
+    status: "processing",
+    shippingName: shippingInfo.shippingName,
+    shippingEmail: shippingInfo.shippingEmail,
+    shippingAddress: shippingInfo.shippingAddress,
+    shippingCity: shippingInfo.shippingCity,
+    shippingZip: shippingInfo.shippingZip,
+    shippingCountry: shippingInfo.shippingCountry,
+    shippingPhone: shippingInfo.shippingPhone || null,
+    shippingCost: shippingCost.toFixed(2),
+    shippingMethod: pending.shippingMethod || "Padrão",
+    paymentMethod: payment.paymentMethod || "mercadopago",
+    fiscalPersonType: fiscalData?.personType || null,
+    fiscalCpf: fiscalData?.cpf || null,
+    fiscalCnpj: fiscalData?.cnpj || null,
+    fiscalRazaoSocial: fiscalData?.razaoSocial || null,
+    fiscalInscricaoEstadual: fiscalData?.inscricaoEstadual || null,
+  };
+
+  const order = ownerId
+    ? await storage.createOrder({ ...orderData, userId: ownerId }, orderItems)
+    : await storage.createGuestOrder(orderData, orderItems);
+  await storage.updatePayment(payment.id, { orderId: order.id });
+
+  // The order exists from here on: a failure in any follow-up below is logged
+  // but must never make the purchase look like it failed.
+  const followUp = async (label: string, task: () => Promise<unknown>) => {
+    try {
+      await task();
+    } catch (error) {
+      console.error(`[payments] order ${order.id}: ${label} failed`, error);
+    }
+  };
+
+  if (ownerId) {
+    await followUp("clear cart", () => storage.clearCart(ownerId));
+  }
+
+  const sized = orderItems.filter((item) => item.selectedSize);
+  if (sized.length > 0) {
+    await followUp("decrement variation stock", () =>
+      storage.decrementSizeStock(
+        sized.map((item) => ({
+          productId: item.productId,
+          size: item.selectedSize!,
+          quantity: item.quantity,
+        })),
+      ),
+    );
+  }
+  for (const item of orderItems) {
+    if (item.selectedSize) continue;
+    await followUp("decrement stock", () =>
+      storage.decrementSimpleProductStock(item.productId, item.quantity),
+    );
+  }
+  triggerLowStockAlerts(storage).catch(console.error);
+
+  if (pending.couponId) {
+    await followUp("count coupon use", () =>
+      storage.incrementCouponUsage(pending.couponId),
+    );
+    if (couponDiscount > 0) {
+      await followUp("record coupon redemption", () =>
+        storage.createCouponRedemption({
+          couponId: pending.couponId,
+          orderId: order.id,
+          userId: ownerId,
+          discountAmount: couponDiscount.toFixed(2),
+          orderTotalBeforeDiscount: subtotal.toFixed(2),
+        }),
+      );
+    }
+  }
+
+  if (cashbackDiscount > 0 && ownerId) {
+    await followUp("debit cashback", async () => {
+      await storage.addCashbackTransaction({
+        userId: ownerId,
+        orderId: order.id,
+        type: "spent",
+        amount: String(cashbackDiscount),
+        description: `Cashback usado no pedido #${order.orderNumber}`,
+      });
+      await storage.updateUserCashbackBalance(ownerId, -cashbackDiscount);
+    });
+  }
+
+  if (pending.referralRewardId && referralReward > 0) {
+    await followUp("use referral reward", () =>
+      storage.useReferralReward(pending.referralRewardId, order.id),
+    );
+  }
+
+  if (rewardUserId) {
+    const userId = rewardUserId;
+    await followUp("credit cashback", () =>
+      storage.creditCashbackForOrder(order.id, userId),
+    );
+    if (pending.referralCode) {
+      await followUp("process referral", () =>
+        storage.processReferralForOrder(
+          order.id,
+          pending.referralCode,
+          shippingInfo.shippingEmail,
+          userId,
+          total,
+        ),
+      );
+    }
+  }
+
+  sendOrderNotifications(order.id, getPublicBaseUrl(), true).catch(
+    console.error,
+  );
+  console.log(`[payments] order ${order.id} created from payment ${payment.id}`);
+  return order;
+}
+
+/** Orders and payments made with an e-mail belong to whoever proved they own it. */
+function ownsRecord(
+  user: any,
+  ownerId: string | null | undefined,
+  email: string | null | undefined,
+): boolean {
+  if (!user) return false;
+  if (ownerId && ownerId === user.id) return true;
+  return (
+    !!user.emailVerified &&
+    !!email &&
+    email.toLowerCase() === user.email?.toLowerCase()
+  );
+}
+
+const verifiedEmail = (user: any): string | undefined =>
+  user?.emailVerified ? user.email : undefined;
+
+const shortText = (max: number) => z.string().trim().min(1).max(max);
+const optionalText = (max: number) =>
+  z.string().trim().max(max).nullish().transform((value) => value || null);
+
+const checkoutShippingSchema = z.object({
+  shippingName: shortText(200),
+  shippingEmail: z.string().trim().email().max(254),
+  shippingAddress: shortText(500),
+  shippingCity: shortText(120),
+  shippingZip: z
+    .string()
+    .trim()
+    .max(12)
+    .refine((value) => value.replace(/\D/g, "").length === 8),
+  shippingCountry: z.string().trim().max(60).default("Brasil"),
+  shippingPhone: optionalText(30),
+});
+
+const checkoutFiscalSchema = z
+  .object({
+    personType: z.enum(["PF", "PJ"]).nullish(),
+    cpf: optionalText(20),
+    cnpj: optionalText(20),
+    razaoSocial: optionalText(300),
+    inscricaoEstadual: optionalText(100),
+  })
+  .nullish();
+
+/** True when the product has variations and this is not one of them. */
+function isUnknownVariation(product: Product, selectedSize: unknown): boolean {
+  if (!selectedSize) return false;
+  if (typeof selectedSize !== "string") return true;
+  const known = new Set<string>();
+  for (const source of [product.sizes, product.sizePrices]) {
+    if (!source) continue;
+    try {
+      const parsed = typeof source === "string" ? JSON.parse(source) : source;
+      const keys = Array.isArray(parsed) ? parsed : Object.keys(parsed);
+      keys.forEach((key: unknown) => known.add(String(key)));
+    } catch {
+      /* ignore malformed catalog data */
+    }
+  }
+  return known.size > 0 && !known.has(selectedSize);
+}
+
+const registerSchema = z.object({
+  email: z.string({ required_error: "Informe seu e-mail" }).trim().email("Informe um e-mail válido").max(254),
+  password: z
+    .string({ required_error: "Informe uma senha" })
+    .min(6, "A senha deve ter no mínimo 6 caracteres")
+    .max(200, "A senha é longa demais"),
+  name: z.string().trim().max(200).nullish(),
+});
+
+const supportTicketSchema = z.object({
+  subject: shortText(200),
+  message: shortText(5000),
+  orderId: z.string().trim().max(64).nullish(),
+});
+
 export async function registerRoutes(
   httpServer: Server,
   app: Express,
@@ -400,11 +788,11 @@ export async function registerRoutes(
 
   app.post("/api/auth/register", registerRateLimiter, async (req, res, next) => {
     try {
-      const { email, password, name } = insertUserSchema.parse(req.body);
+      const { email, password, name } = registerSchema.parse(req.body);
 
       const existingUser = await storage.getUserByEmail(email);
       if (existingUser) {
-        return res.status(400).json({ error: "Email already registered" });
+        return res.status(400).json({ error: "Este e-mail já está cadastrado" });
       }
 
       const hashedPassword = await bcrypt.hash(password, 10);
@@ -424,18 +812,13 @@ export async function registerRoutes(
         emailVerificationExpires: verificationExpires,
       });
 
-      const baseUrl = getBaseUrl(req);
+      const baseUrl = getPublicBaseUrl(req);
       const verificationUrl = `${baseUrl}/verificar-email?token=${verificationToken}`;
 
       await sendVerificationEmail(email, {
         name: name || "Cliente",
         verificationUrl,
       });
-
-      // Link any guest orders placed with this email before account creation
-      storage.linkGuestOrdersToUser(email, user.id).catch((e) =>
-        console.error("Error linking guest orders:", e)
-      );
 
       req.login(user, (err) => {
         if (err) return next(err);
@@ -451,7 +834,7 @@ export async function registerRoutes(
       });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return res.status(400).json({ error: error.errors });
+        return res.status(400).json({ error: error.errors[0]?.message || "Dados inválidos" });
       }
       next(error);
     }
@@ -463,7 +846,7 @@ export async function registerRoutes(
       if (!user) {
         return res
           .status(401)
-          .json({ error: info?.message || "Invalid credentials" });
+          .json({ error: info?.message || "E-mail ou senha incorretos" });
       }
 
       req.login(user, (err) => {
@@ -488,11 +871,11 @@ export async function registerRoutes(
     });
   });
 
-  app.post("/api/auth/verify-email", async (req, res, next) => {
+  app.post("/api/auth/verify-email", tokenRateLimiter, async (req, res, next) => {
     try {
       const { token } = req.body;
 
-      if (!token) {
+      if (!token || typeof token !== "string") {
         return res
           .status(400)
           .json({ error: "Token de verificação é obrigatório" });
@@ -519,18 +902,24 @@ export async function registerRoutes(
         emailVerificationExpires: null,
       });
 
+      // Guest orders placed with this e-mail only join the account now that the
+      // customer proved the address is theirs.
+      await storage
+        .linkGuestOrdersToUser(user.email, user.id)
+        .catch((e) => console.error("Error linking guest orders:", e));
+
       res.json({ message: "E-mail verificado com sucesso!" });
     } catch (error) {
       next(error);
     }
   });
 
-  app.post("/api/auth/resend-verification", async (req, res, next) => {
+  app.post("/api/auth/resend-verification", resendVerificationRateLimiter, async (req, res, next) => {
     try {
       const sessionUser = req.user as any;
       const email = sessionUser?.email || req.body.email;
 
-      if (!email) {
+      if (!email || typeof email !== "string") {
         return res.status(400).json({ error: "E-mail é obrigatório" });
       }
 
@@ -546,7 +935,13 @@ export async function registerRoutes(
       }
 
       if (user.emailVerified) {
-        return res.status(400).json({ error: "Este e-mail já foi verificado" });
+        // Only tell the account itself, so strangers cannot probe addresses.
+        return sessionUser
+          ? res.status(400).json({ error: "Este e-mail já foi verificado" })
+          : res.json({
+              message:
+                "Se o e-mail estiver cadastrado, você receberá um link de verificação.",
+            });
       }
 
       const verificationToken = generateToken();
@@ -557,7 +952,7 @@ export async function registerRoutes(
         emailVerificationExpires: verificationExpires,
       });
 
-      const baseUrl = getBaseUrl(req);
+      const baseUrl = getPublicBaseUrl(req);
       const verificationUrl = `${baseUrl}/verificar-email?token=${verificationToken}`;
 
       await sendVerificationEmail(email, {
@@ -578,7 +973,7 @@ export async function registerRoutes(
     try {
       const { email } = req.body;
 
-      if (!email) {
+      if (!email || typeof email !== "string") {
         return res.status(400).json({ error: "E-mail é obrigatório" });
       }
 
@@ -600,7 +995,7 @@ export async function registerRoutes(
         expiresAt,
       });
 
-      const baseUrl = getBaseUrl(req);
+      const baseUrl = getPublicBaseUrl(req);
       const resetUrl = `${baseUrl}/redefinir-senha?token=${resetToken}`;
 
       await sendPasswordResetEmail(email, {
@@ -617,11 +1012,11 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/auth/reset-password", async (req, res, next) => {
+  app.post("/api/auth/reset-password", tokenRateLimiter, async (req, res, next) => {
     try {
       const { token, password } = req.body;
 
-      if (!token || !password) {
+      if (typeof token !== "string" || typeof password !== "string" || !token || !password) {
         return res
           .status(400)
           .json({ error: "Token e nova senha são obrigatórios" });
@@ -651,7 +1046,9 @@ export async function registerRoutes(
 
       const hashedPassword = await bcrypt.hash(password, 10);
       await storage.updateUserPassword(resetToken.userId, hashedPassword);
-      await storage.markPasswordResetTokenUsed(resetToken.id);
+      // Whoever had the old password, or another reset link, is signed out too.
+      await storage.markPasswordResetTokensUsed(resetToken.userId);
+      await storage.deleteUserSessions(resetToken.userId);
 
       res.json({ message: "Senha redefinida com sucesso!" });
     } catch (error) {
@@ -732,12 +1129,12 @@ export async function registerRoutes(
     try {
       const address = await storage.getAddress(req.params.id);
       if (!address) {
-        return res.status(404).json({ error: "Address not found" });
+        return res.status(404).json({ error: "Endereço não encontrado" });
       }
 
       const user = req.user as any;
       if (address.userId !== user.id) {
-        return res.status(403).json({ error: "Access denied" });
+        return res.status(403).json({ error: "Acesso negado" });
       }
 
       res.json(address);
@@ -764,12 +1161,12 @@ export async function registerRoutes(
     try {
       const existingAddress = await storage.getAddress(req.params.id);
       if (!existingAddress) {
-        return res.status(404).json({ error: "Address not found" });
+        return res.status(404).json({ error: "Endereço não encontrado" });
       }
 
       const user = req.user as any;
       if (existingAddress.userId !== user.id) {
-        return res.status(403).json({ error: "Access denied" });
+        return res.status(403).json({ error: "Acesso negado" });
       }
 
       const { userId, isDefault, ...allowedFields } = req.body;
@@ -792,17 +1189,17 @@ export async function registerRoutes(
     try {
       const existingAddress = await storage.getAddress(req.params.id);
       if (!existingAddress) {
-        return res.status(404).json({ error: "Address not found" });
+        return res.status(404).json({ error: "Endereço não encontrado" });
       }
 
       const user = req.user as any;
       if (existingAddress.userId !== user.id) {
-        return res.status(403).json({ error: "Access denied" });
+        return res.status(403).json({ error: "Acesso negado" });
       }
 
       const deleted = await storage.deleteAddress(req.params.id);
       if (!deleted) {
-        return res.status(404).json({ error: "Address not found" });
+        return res.status(404).json({ error: "Endereço não encontrado" });
       }
       res.json({ message: "Address deleted successfully" });
     } catch (error) {
@@ -817,12 +1214,12 @@ export async function registerRoutes(
       try {
         const existingAddress = await storage.getAddress(req.params.id);
         if (!existingAddress) {
-          return res.status(404).json({ error: "Address not found" });
+          return res.status(404).json({ error: "Endereço não encontrado" });
         }
 
         const user = req.user as any;
         if (existingAddress.userId !== user.id) {
-          return res.status(403).json({ error: "Access denied" });
+          return res.status(403).json({ error: "Acesso negado" });
         }
 
         await storage.setDefaultAddress(user.id, req.params.id);
@@ -1026,7 +1423,7 @@ export async function registerRoutes(
     try {
       const product = await storage.getProduct(req.params.id);
       if (!product) {
-        return res.status(404).json({ error: "Product not found" });
+        return res.status(404).json({ error: "Produto não encontrado" });
       }
 
       const [activePromos, allCollections, allCashbackRules] = await Promise.all([
@@ -1077,7 +1474,7 @@ export async function registerRoutes(
     try {
       const product = await storage.updateProduct(req.params.id, req.body);
       if (!product) {
-        return res.status(404).json({ error: "Product not found" });
+        return res.status(404).json({ error: "Produto não encontrado" });
       }
       res.json(product);
     } catch (error) {
@@ -1089,7 +1486,7 @@ export async function registerRoutes(
     try {
       const deleted = await storage.deleteProduct(req.params.id);
       if (!deleted) {
-        return res.status(404).json({ error: "Product not found" });
+        return res.status(404).json({ error: "Produto não encontrado" });
       }
       res.json({ message: "Product deleted successfully" });
     } catch (error) {
@@ -1132,7 +1529,7 @@ export async function registerRoutes(
     try {
       const kit = await storage.getKitWithItems(req.params.id);
       if (!kit) {
-        return res.status(404).json({ error: "Kit not found" });
+        return res.status(404).json({ error: "Kit não encontrado" });
       }
       res.json(kit);
     } catch (error) {
@@ -1163,7 +1560,7 @@ export async function registerRoutes(
         : undefined;
       const kit = await storage.updateKit(req.params.id, kitData, kitItems);
       if (!kit) {
-        return res.status(404).json({ error: "Kit not found" });
+        return res.status(404).json({ error: "Kit não encontrado" });
       }
       res.json(kit);
     } catch (error) {
@@ -1175,7 +1572,7 @@ export async function registerRoutes(
     try {
       const deleted = await storage.deleteKit(req.params.id);
       if (!deleted) {
-        return res.status(404).json({ error: "Kit not found" });
+        return res.status(404).json({ error: "Kit não encontrado" });
       }
       res.json({ message: "Kit deleted successfully" });
     } catch (error) {
@@ -1236,17 +1633,21 @@ export async function registerRoutes(
 
       const product = await storage.getProduct(productId);
       if (!product) {
-        return res.status(400).json({ error: "Product not found" });
+        return res.status(400).json({ error: "Produto não encontrado" });
       }
 
       if (kitId) {
         const kit = await storage.getKit(kitId);
         if (!kit) {
-          return res.status(400).json({ error: "Kit not found" });
+          return res.status(400).json({ error: "Kit não encontrado" });
         }
       }
 
-      const validQuantity = Math.min(Math.max(1, quantity || 1), 99);
+      if (!kitId && isUnknownVariation(product, selectedSize)) {
+        return res.status(400).json({ error: "Escolha uma variação disponível" });
+      }
+
+      const validQuantity = normalizeQuantity(quantity);
 
       const item = await storage.addCartItem({
         userId: user.id,
@@ -1270,7 +1671,8 @@ export async function registerRoutes(
       if (
         quantity === undefined ||
         quantity === null ||
-        typeof quantity !== "number"
+        typeof quantity !== "number" ||
+        !Number.isFinite(quantity)
       ) {
         return res
           .status(400)
@@ -1280,7 +1682,7 @@ export async function registerRoutes(
       if (quantity < 1) {
         const deleted = await storage.removeCartItem(req.params.id, user.id);
         if (!deleted) {
-          return res.status(404).json({ error: "Cart item not found" });
+          return res.status(404).json({ error: "Este item não está mais na sacola" });
         }
         return res.json({ message: "Item removed from cart" });
       }
@@ -1288,11 +1690,11 @@ export async function registerRoutes(
       const item = await storage.updateCartItemQuantity(
         req.params.id,
         user.id,
-        quantity,
+        normalizeQuantity(quantity),
       );
 
       if (!item) {
-        return res.status(404).json({ error: "Cart item not found" });
+        return res.status(404).json({ error: "Este item não está mais na sacola" });
       }
 
       res.json(item);
@@ -1306,7 +1708,7 @@ export async function registerRoutes(
       const user = req.user as any;
       const deleted = await storage.removeCartItem(req.params.id, user.id);
       if (!deleted) {
-        return res.status(404).json({ error: "Cart item not found" });
+        return res.status(404).json({ error: "Este item não está mais na sacola" });
       }
       res.json({ message: "Item removed from cart" });
     } catch (error) {
@@ -1334,7 +1736,7 @@ export async function registerRoutes(
       }
 
       if (items.length > 50) {
-        return res.status(400).json({ error: "Too many items to sync" });
+        return res.status(400).json({ error: "Há itens demais na sacola" });
       }
 
       for (const item of items) {
@@ -1349,7 +1751,7 @@ export async function registerRoutes(
           if (!kit) continue;
         }
 
-        const validQuantity = Math.min(Math.max(1, item.quantity), 99);
+        const validQuantity = normalizeQuantity(item.quantity);
 
         await storage.addCartItem({
           userId: user.id,
@@ -1369,15 +1771,16 @@ export async function registerRoutes(
 
   const STORE_ORIGIN_ZIP = process.env.STORE_ORIGIN_ZIP || "36015260";
 
-  app.post("/api/shipping/calculate", async (req, res, next) => {
+  app.post("/api/shipping/calculate", shippingRateLimiter, async (req, res, next) => {
     try {
-      const { destinationZip, items } = req.body;
+      const { items } = req.body;
+      const destinationZip = String(req.body.destinationZip ?? "").replace(/\D/g, "");
 
-      if (!destinationZip) {
-        return res.status(400).json({ error: "CEP de destino é obrigatório" });
+      if (destinationZip.length !== 8) {
+        return res.status(400).json({ error: "Informe um CEP com 8 números" });
       }
 
-      if (!items || !Array.isArray(items) || items.length === 0) {
+      if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
         return res
           .status(400)
           .json({ error: "Itens do carrinho são obrigatórios" });
@@ -1392,8 +1795,8 @@ export async function registerRoutes(
       }> = [];
 
       for (const item of items) {
-        if (item.kitId) {
-          const kitWithItems = await storage.getKitWithItems(item.kitId);
+        if (item?.kitId) {
+          const kitWithItems = await storage.getKitWithItems(String(item.kitId));
           if (kitWithItems && kitWithItems.items) {
             for (const kitItem of kitWithItems.items) {
               if (kitItem.product) {
@@ -1402,17 +1805,17 @@ export async function registerRoutes(
                   height: parseFloat(kitItem.product.height || "10"),
                   width: parseFloat(kitItem.product.width || "15"),
                   length: parseFloat(kitItem.product.length || "20"),
-                  quantity: (kitItem.quantity || 1) * Math.min(Math.max(1, item.quantity || 1), 99),
+                  quantity: (kitItem.quantity || 1) * normalizeQuantity(item.quantity),
                 });
               }
             }
           }
         } else {
-          const product = await storage.getProduct(item.productId);
+          const product = await storage.getProduct(String(item?.productId ?? ""));
           if (!product) {
             return res
               .status(400)
-              .json({ error: `Produto ${item.productId} não encontrado` });
+              .json({ error: "Um dos produtos da sua sacola não está mais disponível" });
           }
 
           productData.push({
@@ -1420,14 +1823,14 @@ export async function registerRoutes(
             height: parseFloat(product.height || "10"),
             width: parseFloat(product.width || "15"),
             length: parseFloat(product.length || "20"),
-            quantity: Math.min(Math.max(1, item.quantity || 1), 99),
+            quantity: normalizeQuantity(item.quantity),
           });
         }
       }
 
       const packageDimensions = calculatePackageDimensions(productData);
 
-      const insuranceValue = parseFloat(String(req.body.subtotal || "0")) || 0;
+      const insuranceValue = Math.max(0, parseFloat(String(req.body.subtotal || "0")) || 0);
 
       const correiosLocalEnabled =
         (process.env.CORREIOS_LOCAL_ENABLED || "true").toLowerCase() !== "false";
@@ -1468,22 +1871,41 @@ export async function registerRoutes(
       ]);
 
       const allOptions = [...correiosOptions, ...loggiOptions, ...melhorEnvioOptions]
-        .sort((a, b) => a.price - b.price);
+        .filter((option) => Number.isFinite(option.price) && option.price >= 0)
+        .sort((a, b) => a.price - b.price)
+        // The token is what the checkout sends back; the price itself is never
+        // accepted from the browser.
+        .map((option) => ({
+          ...option,
+          quoteToken: signShippingQuote(
+            {
+              price: option.price,
+              service: option.service,
+              serviceCode: option.serviceCode,
+            },
+            destinationZip,
+            items,
+            getAppSecret(),
+          ),
+        }));
 
       res.json({ options: allOptions, package: packageDimensions });
-    } catch (error: any) {
+    } catch (error) {
       console.error("Shipping calculation error:", error);
-      res
-        .status(500)
-        .json({ error: error.message || "Erro ao calcular frete" });
+      res.status(500).json({
+        error: "Não foi possível calcular o frete agora. Tente novamente.",
+      });
     }
   });
 
   app.get("/api/orders", requireAuth, async (req, res, next) => {
     try {
       const user = req.user as any;
-      const orders = await storage.getUserOrders(user.id, user.email);
-      const payments = await storage.getUserPayments(user.email);
+      const orders = await storage.getUserOrders(user.id, verifiedEmail(user));
+      const payments = await storage.getUserPayments(
+        user.id,
+        verifiedEmail(user),
+      );
       res.json({ orders, pendingPayments: payments.filter((p) => !p.orderId) });
     } catch (error) {
       next(error);
@@ -1493,7 +1915,7 @@ export async function registerRoutes(
   app.get("/api/orders/stats", requireAuth, async (req, res, next) => {
     try {
       const user = req.user as any;
-      const stats = await storage.getUserOrderStats(user.id, user.email);
+      const stats = await storage.getUserOrderStats(user.id, verifiedEmail(user));
       res.json(stats);
     } catch (error) {
       next(error);
@@ -1504,15 +1926,13 @@ export async function registerRoutes(
     try {
       const order = await storage.getOrder(req.params.id);
       if (!order) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
 
       const user = req.user as any;
-      const belongsToUser =
-        order.userId === user.id ||
-        order.shippingEmail?.toLowerCase() === user.email?.toLowerCase();
+      const belongsToUser = ownsRecord(user, order.userId, order.shippingEmail);
       if (!belongsToUser && user.role !== "admin") {
-        return res.status(403).json({ error: "Access denied" });
+        return res.status(403).json({ error: "Acesso negado" });
       }
 
       const items = await storage.getOrderItems(req.params.id);
@@ -1528,9 +1948,7 @@ export async function registerRoutes(
       const order = await storage.getOrder(req.params.id);
       if (!order) return res.status(404).json({ error: "Pedido não encontrado" });
       const user = req.user as any;
-      const belongsToUser =
-        order.userId === user.id ||
-        order.shippingEmail?.toLowerCase() === user.email?.toLowerCase();
+      const belongsToUser = ownsRecord(user, order.userId, order.shippingEmail);
       if (!belongsToUser && user.role !== "admin") {
         return res.status(403).json({ error: "Acesso negado" });
       }
@@ -1574,482 +1992,17 @@ export async function registerRoutes(
     try {
       const order = await storage.getOrder(req.params.id);
       if (!order) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
 
       const user = req.user as any;
-      const belongsToUser =
-        order.userId === user.id ||
-        order.shippingEmail?.toLowerCase() === user.email?.toLowerCase();
+      const belongsToUser = ownsRecord(user, order.userId, order.shippingEmail);
       if (!belongsToUser && user.role !== "admin") {
-        return res.status(403).json({ error: "Access denied" });
+        return res.status(403).json({ error: "Acesso negado" });
       }
 
       const items = await storage.getOrderItems(req.params.id);
       res.json(items);
-    } catch (error) {
-      next(error);
-    }
-  });
-
-  app.post("/api/orders", requireAuth, async (req, res, next) => {
-    try {
-      const user = req.user as any;
-      const {
-        items,
-        shippingInfo,
-        fiscalData,
-        shippingCost,
-        shippingMethod,
-        paymentMethod,
-        cashbackDiscount,
-        referralCode,
-        useReferralReward,
-        couponCode: reqCouponCode,
-        couponId: reqCouponId,
-      } = req.body;
-
-      let serverSubtotal = 0;
-      const validatedItems: Array<{
-        productId: string;
-        productName: string;
-        quantity: number;
-        price: string;
-        selectedSize?: string | null;
-      }> = [];
-
-      const [activePromos, allCollections] = await Promise.all([
-        fetchActivePromos(),
-        storage.getAllCollections(),
-      ]);
-      const collGroupMap: Record<string, string> = {};
-      for (const c of allCollections) {
-        if (c.groupId) collGroupMap[c.id] = c.groupId;
-      }
-
-      for (const item of items) {
-        const product = await storage.getProduct(item.productId);
-        if (!product) {
-          return res
-            .status(400)
-            .json({ error: `Product ${item.productId} not found` });
-        }
-        const quantity = Math.min(
-          Math.max(1, parseInt(item.quantity) || 1),
-          99,
-        );
-
-        if (item.kitId) {
-          const kitInfo = await resolveKitPrice(item.kitId, storage);
-          if (!kitInfo) {
-            return res.status(400).json({ error: `Kit ${item.kitId} not found` });
-          }
-          serverSubtotal += kitInfo.price * quantity;
-          validatedItems.push({
-            productId: product.id,
-            productName: kitInfo.name,
-            quantity,
-            price: kitInfo.price.toFixed(2),
-            selectedSize: null,
-          });
-        } else {
-          const { effectivePrice } = calcEffectivePrice(product, activePromos, collGroupMap, item.selectedSize);
-          serverSubtotal += effectivePrice * quantity;
-          validatedItems.push({
-            productId: product.id,
-            productName: product.name,
-            quantity,
-            price: effectivePrice.toFixed(2),
-            selectedSize: item.selectedSize || null,
-          });
-        }
-      }
-
-      const orderNumber = `${(process.env.ORDER_PREFIX || 'EG').toUpperCase()}${Date.now().toString(36).toUpperCase()}`;
-      const shippingCostValue =
-        typeof shippingCost === "number"
-          ? shippingCost.toFixed(2)
-          : shippingCost || "0";
-
-      // Validate coupon server-side
-      let couponDiscountAmount = 0;
-      let validatedOrderCouponId: string | null = reqCouponId || null;
-      let validatedOrderCouponCode: string | null = reqCouponCode || null;
-      if (reqCouponCode) {
-        try {
-          const coupon = await storage.getCouponByCode(reqCouponCode);
-          if (coupon && coupon.isActive) {
-            const now = new Date();
-            const isValid =
-              (!coupon.startDate || new Date(coupon.startDate) <= now) &&
-              (!coupon.expiresAt || new Date(coupon.expiresAt) >= now) &&
-              (!coupon.maxUsageCount || coupon.currentUsageCount < coupon.maxUsageCount) &&
-              (!coupon.minOrderAmount || serverSubtotal >= parseFloat(coupon.minOrderAmount));
-            if (isValid) {
-              let eligibleSubtotal = serverSubtotal;
-              if (coupon.appliesTo === "products" && (coupon.productIds?.length ?? 0) > 0) {
-                eligibleSubtotal = validatedItems.filter(it => coupon.productIds!.includes(it.productId)).reduce((s, it) => s + parseFloat(it.price) * it.quantity, 0);
-              } else if (coupon.appliesTo === "collections" && (coupon.collectionIds?.length ?? 0) > 0) {
-                eligibleSubtotal = 0;
-                for (const it of validatedItems) {
-                  const prod = await storage.getProduct(it.productId);
-                  if (prod && coupon.collectionIds!.includes(prod.collectionId)) {
-                    eligibleSubtotal += parseFloat(it.price) * it.quantity;
-                  }
-                }
-              }
-              if (coupon.discountType === "fixed") {
-                couponDiscountAmount = Math.min(parseFloat(coupon.discountValue), eligibleSubtotal);
-              } else {
-                couponDiscountAmount = (eligibleSubtotal * parseFloat(coupon.discountValue)) / 100;
-              }
-              couponDiscountAmount = Math.round(couponDiscountAmount * 100) / 100;
-              validatedOrderCouponId = coupon.id;
-              validatedOrderCouponCode = coupon.code;
-            }
-          }
-        } catch (couponErr) {
-          console.error("Error validating coupon in /api/orders:", couponErr);
-        }
-      }
-
-      // Validate and clamp cashback discount
-      let cashbackAmount = 0;
-      if (cashbackDiscount && cashbackDiscount > 0) {
-        const userRecord = await storage.getUser(user.id);
-        const balance = Number(userRecord?.cashbackBalance ?? 0);
-        const maxDiscountPct = Number(await storage.getStoreSetting("cashback_max_discount_pct") ?? "100");
-        const minPurchase = Number(await storage.getStoreSetting("cashback_min_purchase") ?? "0");
-        const enabled = (await storage.getStoreSetting("cashback_enabled") ?? "true") === "true";
-        const baseForCashback = Math.max(0, serverSubtotal - couponDiscountAmount);
-        if (enabled && baseForCashback >= minPurchase && balance > 0) {
-          const maxDiscount = (baseForCashback * maxDiscountPct) / 100;
-          cashbackAmount = Math.min(balance, maxDiscount, cashbackDiscount);
-          cashbackAmount = Math.round(cashbackAmount * 100) / 100;
-        }
-      }
-
-      // Referral reward discount (referrer using their earned reward)
-      // Base: product subtotal only, excluding shipping — consistent with MercadoPago
-      let referralDiscountAmount = 0;
-      let appliedReferralReward: any = null;
-      if (useReferralReward) {
-        const reward = await storage.getAvailableReferralReward(user.id);
-        if (reward) {
-          const minPurchase = Number(reward.minReferrerPurchase ?? 0);
-          const baseForReferral = Math.max(0, serverSubtotal - couponDiscountAmount - cashbackAmount);
-          if (baseForReferral >= minPurchase) {
-            if (reward.rewardType === 'percentage') {
-              referralDiscountAmount = (baseForReferral * Number(reward.rewardValue)) / 100;
-            } else {
-              referralDiscountAmount = Number(reward.rewardValue);
-            }
-            referralDiscountAmount = Math.min(referralDiscountAmount, baseForReferral);
-            referralDiscountAmount = Math.round(referralDiscountAmount * 100) / 100;
-            appliedReferralReward = reward;
-          }
-        }
-      }
-
-      // Referred person discount (first-time buyer using a referral code)
-      // Base: product subtotal only, excluding shipping — consistent with MercadoPago
-      let referredDiscountAmount = 0;
-      if (referralCode) {
-        try {
-          const refEnabled = (await storage.getStoreSetting("referral_enabled") ?? "true") === "true";
-          const refCode = await storage.getReferralCodeByCode(referralCode);
-          if (refEnabled && refCode && refCode.userId !== user.id) {
-            const previousOrders = await storage.getUserOrders(user.id);
-            if (previousOrders.length === 0) {
-              const referredRewardType = (await storage.getStoreSetting("referral_referred_reward_type")) ?? "percentage";
-              const referredRewardValue = Number(await storage.getStoreSetting("referral_referred_reward_value") ?? "0");
-              if (referredRewardValue > 0) {
-                const baseAfterOtherDiscounts = Math.max(0, serverSubtotal - couponDiscountAmount - cashbackAmount - referralDiscountAmount);
-                if (referredRewardType === 'percentage') {
-                  referredDiscountAmount = (baseAfterOtherDiscounts * referredRewardValue) / 100;
-                } else {
-                  referredDiscountAmount = referredRewardValue;
-                }
-                referredDiscountAmount = Math.min(referredDiscountAmount, baseAfterOtherDiscounts);
-                referredDiscountAmount = Math.round(referredDiscountAmount * 100) / 100;
-              }
-            }
-          }
-        } catch (e) {
-          console.error("Error calculating referred discount:", e);
-        }
-      }
-
-      const serverTotal = Math.max(0, serverSubtotal - couponDiscountAmount - cashbackAmount - referralDiscountAmount - referredDiscountAmount + parseFloat(shippingCostValue));
-      const totalAllDiscountsOrd = couponDiscountAmount + cashbackAmount + referralDiscountAmount + referredDiscountAmount;
-
-      const orderData = insertOrderSchema.parse({
-        userId: user.id,
-        orderNumber,
-        totalAmount: serverTotal.toFixed(2),
-        subtotalAmount: serverSubtotal.toFixed(2),
-        discountAmount: totalAllDiscountsOrd > 0 ? totalAllDiscountsOrd.toFixed(2) : "0",
-        couponDiscountAmount: couponDiscountAmount > 0 ? couponDiscountAmount.toFixed(2) : "0",
-        cashbackDiscountAmount: cashbackAmount > 0 ? cashbackAmount.toFixed(2) : "0",
-        referralDiscountAmount: referralDiscountAmount > 0 ? referralDiscountAmount.toFixed(2) : "0",
-        referredDiscountAmount: referredDiscountAmount > 0 ? referredDiscountAmount.toFixed(2) : "0",
-        couponCode: validatedOrderCouponCode || undefined,
-        shippingCost: shippingCostValue,
-        shippingMethod: shippingMethod || "Padrão",
-        paymentMethod: paymentMethod || "Não especificado",
-        status: "pending",
-        ...shippingInfo,
-        fiscalPersonType: fiscalData?.personType || null,
-        fiscalCpf: fiscalData?.cpf || null,
-        fiscalCnpj: fiscalData?.cnpj || null,
-        fiscalRazaoSocial: fiscalData?.razaoSocial || null,
-        fiscalInscricaoEstadual: fiscalData?.inscricaoEstadual || null,
-      });
-
-      const orderItems = validatedItems.map((item: any) =>
-        insertOrderItemSchema.parse({
-          productId: item.productId,
-          productName: item.productName,
-          quantity: item.quantity,
-          price: item.price,
-          selectedSize: item.selectedSize || null,
-        }),
-      );
-
-      const order = await storage.createOrder(orderData, orderItems);
-
-      // Increment coupon usage if applicable
-      if (validatedOrderCouponId && couponDiscountAmount > 0) {
-        storage.incrementCouponUsage(validatedOrderCouponId).catch((e: Error) => console.error("Error incrementing coupon (orders):", e));
-      }
-
-      // Deduct cashback balance if used
-      if (cashbackAmount > 0) {
-        try {
-          await storage.addCashbackTransaction({
-            userId: user.id,
-            orderId: order.id,
-            type: 'spent',
-            amount: String(cashbackAmount),
-            description: `Cashback usado no pedido #${orderNumber}`,
-          });
-          await storage.updateUserCashbackBalance(user.id, -cashbackAmount);
-        } catch (cbErr) {
-          console.error("Error deducting cashback:", cbErr);
-        }
-      }
-
-      // Mark referral reward as used
-      if (appliedReferralReward) {
-        try {
-          await storage.useReferralReward(appliedReferralReward.id, order.id);
-        } catch (refErr) {
-          console.error("Error marking referral reward as used:", refErr);
-        }
-      }
-
-      // Process referral code if buyer was referred (async, non-blocking)
-      if (referralCode) {
-        storage.processReferralForOrder(
-          order.id,
-          referralCode,
-          shippingInfo.shippingEmail,
-          user.id,
-          serverSubtotal,
-        ).catch(e => console.error("Error processing referral:", e));
-      }
-
-      await storage.clearCart(user.id);
-
-      // Decrement stock for all items
-      const sizedItems = validatedItems
-        .filter(i => i.selectedSize)
-        .map(i => ({ productId: i.productId, size: i.selectedSize!, quantity: i.quantity }));
-      if (sizedItems.length > 0) {
-        storage.decrementSizeStock(sizedItems).catch(console.error);
-      }
-      for (const item of validatedItems) {
-        if (!item.selectedSize) {
-          storage.decrementSimpleProductStock(item.productId, item.quantity).catch(console.error);
-        }
-      }
-
-      // Check & send low stock alerts (non-blocking)
-      triggerLowStockAlerts(storage).catch(console.error);
-
-      const baseUrl = getBaseUrl(req);
-      sendOrderNotifications(order.id, baseUrl, true).catch(console.error);
-
-      res.status(201).json(order);
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({ error: error.errors });
-      }
-      next(error);
-    }
-  });
-
-  app.post("/api/orders/guest", async (req, res, next) => {
-    try {
-      const {
-        items,
-        shippingInfo,
-        fiscalData,
-        totalAmount,
-        shippingCost,
-        shippingMethod,
-        paymentMethod,
-      } = req.body;
-
-      if (
-        !shippingInfo.shippingName ||
-        !shippingInfo.shippingEmail ||
-        !shippingInfo.shippingAddress ||
-        !shippingInfo.shippingCity ||
-        !shippingInfo.shippingZip ||
-        !shippingInfo.shippingCountry
-      ) {
-        return res
-          .status(400)
-          .json({ error: "Missing required shipping information" });
-      }
-
-      let serverSubtotal = 0;
-      const validatedItems: Array<{
-        productId: string;
-        productName: string;
-        quantity: number;
-        price: string;
-        selectedSize?: string | null;
-      }> = [];
-
-      const [activePromosGuest, allCollectionsGuest] = await Promise.all([
-        fetchActivePromos(),
-        storage.getAllCollections(),
-      ]);
-      const collGroupMapGuest: Record<string, string> = {};
-      for (const c of allCollectionsGuest) {
-        if (c.groupId) collGroupMapGuest[c.id] = c.groupId;
-      }
-
-      for (const item of items) {
-        const product = await storage.getProduct(item.productId);
-        if (!product) {
-          return res
-            .status(400)
-            .json({ error: `Product ${item.productId} not found` });
-        }
-        const quantity = Math.min(
-          Math.max(1, parseInt(item.quantity) || 1),
-          99,
-        );
-
-        if (item.kitId) {
-          const kitInfo = await resolveKitPrice(item.kitId, storage);
-          if (!kitInfo) {
-            return res.status(400).json({ error: `Kit ${item.kitId} not found` });
-          }
-          serverSubtotal += kitInfo.price * quantity;
-          validatedItems.push({
-            productId: product.id,
-            productName: kitInfo.name,
-            quantity,
-            price: kitInfo.price.toFixed(2),
-            selectedSize: null,
-          });
-        } else {
-          const { effectivePrice: guestEffPrice } = calcEffectivePrice(product, activePromosGuest, collGroupMapGuest, item.selectedSize);
-          serverSubtotal += guestEffPrice * quantity;
-          validatedItems.push({
-            productId: product.id,
-            productName: product.name,
-            quantity,
-            price: guestEffPrice.toFixed(2),
-            selectedSize: item.selectedSize || null,
-          });
-        }
-      }
-
-      const orderNumber = `${(process.env.ORDER_PREFIX || 'EG').toUpperCase()}${Date.now().toString(36).toUpperCase()}`;
-      const shippingCostValue =
-        typeof shippingCost === "number"
-          ? shippingCost.toFixed(2)
-          : shippingCost || "0";
-      const serverTotal = serverSubtotal + parseFloat(shippingCostValue);
-
-      const orderItems = validatedItems.map((item: any) =>
-        insertOrderItemSchema.parse({
-          productId: item.productId,
-          productName: item.productName,
-          quantity: item.quantity,
-          price: item.price,
-          selectedSize: item.selectedSize || null,
-        }),
-      );
-
-      const order = await storage.createGuestOrder(
-        {
-          orderNumber,
-          totalAmount: serverTotal.toFixed(2),
-          subtotalAmount: serverSubtotal.toFixed(2),
-          shippingCost: shippingCostValue,
-          shippingMethod: shippingMethod || "Padrão",
-          paymentMethod: paymentMethod || "Não especificado",
-          status: "pending",
-          shippingName: shippingInfo.shippingName,
-          shippingEmail: shippingInfo.shippingEmail,
-          shippingAddress: shippingInfo.shippingAddress,
-          shippingCity: shippingInfo.shippingCity,
-          shippingZip: shippingInfo.shippingZip,
-          shippingCountry: shippingInfo.shippingCountry,
-          shippingPhone: shippingInfo.shippingPhone || null,
-          fiscalPersonType: fiscalData?.personType || null,
-          fiscalCpf: fiscalData?.cpf || null,
-          fiscalCnpj: fiscalData?.cnpj || null,
-          fiscalRazaoSocial: fiscalData?.razaoSocial || null,
-          fiscalInscricaoEstadual: fiscalData?.inscricaoEstadual || null,
-        } as any,
-        orderItems,
-      );
-
-      // Decrement stock for all items
-      const guestSizedItems = orderItems
-        .filter((i: any) => i.selectedSize)
-        .map((i: any) => ({ productId: i.productId, size: i.selectedSize!, quantity: i.quantity }));
-      if (guestSizedItems.length > 0) {
-        storage.decrementSizeStock(guestSizedItems).catch(console.error);
-      }
-      for (const item of orderItems as any[]) {
-        if (!item.selectedSize) {
-          storage.decrementSimpleProductStock(item.productId, item.quantity).catch(console.error);
-        }
-      }
-      triggerLowStockAlerts(storage).catch(console.error);
-
-      const baseUrl = getBaseUrl(req);
-      sendOrderNotifications(order.id, baseUrl, true).catch(console.error);
-
-      res.status(201).json(order);
-    } catch (error) {
-      if (error instanceof z.ZodError) {
-        return res.status(400).json({ error: error.errors });
-      }
-      next(error);
-    }
-  });
-
-  app.get("/api/orders/guest/:id", async (req, res, next) => {
-    try {
-      const order = await storage.getOrder(req.params.id);
-      if (!order) {
-        return res.status(404).json({ error: "Order not found" });
-      }
-
-      if (order.userId !== null) {
-        return res.status(403).json({ error: "Access denied" });
-      }
-
-      res.json(order);
     } catch (error) {
       next(error);
     }
@@ -2061,7 +2014,7 @@ export async function registerRoutes(
 
       const existingOrder = await storage.getOrder(req.params.id);
       if (!existingOrder) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
 
       const oldStatus = existingOrder.status;
@@ -2072,7 +2025,7 @@ export async function registerRoutes(
       );
 
       if (!order) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
 
       // Reverse cashback if order is cancelled
@@ -2080,7 +2033,7 @@ export async function registerRoutes(
         storage.reverseCashbackForOrder(order.id, order.userId).catch(console.error);
       }
 
-      const baseUrl = getBaseUrl(req);
+      const baseUrl = getPublicBaseUrl(req);
       sendOrderNotifications(order.id, baseUrl, false, oldStatus).catch(
         console.error,
       );
@@ -2100,32 +2053,52 @@ export async function registerRoutes(
     });
   });
 
-  app.post("/api/payments/preference", async (req, res, next) => {
+  app.post("/api/payments/preference", preferenceRateLimiter, async (req, res, next) => {
     try {
       if (!isMercadoPagoConfigured()) {
-        return res.status(503).json({ error: "Payment system not configured" });
+        return res.status(503).json({ error: "Pagamento indisponível no momento" });
       }
 
       const {
         productIds,
-        payer,
-        shippingInfo,
-        fiscalData: clientFiscalData,
-        shippingCost: clientShippingCost,
-        shippingMethod,
         couponCode,
         cashbackDiscount: clientCashbackDiscount,
-        referralCode: clientReferralCode,
+        referralCode: rawReferralCode,
         useReferralReward: clientUseReferralReward,
         referredDiscount: clientReferredDiscount,
       } = req.body;
+      const clientReferralCode =
+        typeof rawReferralCode === "string" ? rawReferralCode : null;
 
       if (
-        !productIds ||
         !Array.isArray(productIds) ||
-        productIds.length === 0
+        productIds.length === 0 ||
+        productIds.length > 50
       ) {
-        return res.status(400).json({ error: "Product IDs are required" });
+        return res.status(400).json({ error: "Sua sacola está vazia" });
+      }
+
+      const address = checkoutShippingSchema.safeParse(req.body.shippingInfo);
+      const fiscal = checkoutFiscalSchema.safeParse(req.body.fiscalData);
+      if (!address.success || !fiscal.success) {
+        return res.status(400).json({
+          error: "Confira nome, e-mail, endereço e CEP antes de pagar",
+        });
+      }
+      const shippingInfo = address.data;
+      const fiscalData = fiscal.data ?? null;
+
+      const shippingQuote = verifyShippingQuote(
+        req.body.shippingQuote,
+        shippingInfo.shippingZip,
+        productIds,
+        getAppSecret(),
+      );
+      if (!shippingQuote) {
+        return res.status(409).json({
+          error: "O cálculo do frete expirou ou mudou. Calcule o frete novamente.",
+          code: "shipping_quote_invalid",
+        });
       }
 
       const validatedItems: Array<{
@@ -2149,21 +2122,20 @@ export async function registerRoutes(
       }
 
       for (const item of productIds) {
-        const product = await storage.getProduct(item.productId);
-        if (!product) {
-          return res
-            .status(400)
-            .json({ error: `Product ${item.productId} not found` });
+        const product = await storage.getProduct(String(item?.productId ?? ""));
+        if (!product || !product.isActive) {
+          return res.status(400).json({
+            error: product
+              ? `"${product.name}" não está mais disponível. Remova o item da sacola para continuar.`
+              : "Um dos produtos da sua sacola não está mais disponível",
+          });
         }
-        const quantity = Math.min(
-          Math.max(1, parseInt(item.quantity) || 1),
-          99,
-        );
+        const quantity = normalizeQuantity(item.quantity);
 
         if (item.kitId) {
           const kitInfo = await resolveKitPrice(item.kitId, storage);
           if (!kitInfo) {
-            return res.status(400).json({ error: `Kit ${item.kitId} not found` });
+            return res.status(400).json({ error: "Um dos kits da sua sacola não está mais disponível" });
           }
           subtotal += kitInfo.price * quantity;
           validatedItems.push({
@@ -2176,6 +2148,11 @@ export async function registerRoutes(
             selectedSize: null,
           });
         } else {
+          if (isUnknownVariation(product, item.selectedSize)) {
+            return res.status(400).json({
+              error: `A variação escolhida de "${product.name}" não existe mais. Remova o item da sacola e adicione de novo.`,
+            });
+          }
           const { effectivePrice: prefEffPrice } = calcEffectivePrice(product, activePromosPref, collGroupMapPref, item.selectedSize);
           subtotal += prefEffPrice * quantity;
           validatedItems.push({
@@ -2206,7 +2183,7 @@ export async function registerRoutes(
         freeShipping?: boolean;
       } | null = null;
 
-      if (couponCode) {
+      if (couponCode && typeof couponCode === "string") {
         const coupon = await storage.getCouponByCode(couponCode);
         if (coupon && coupon.isActive) {
           const now = new Date();
@@ -2270,14 +2247,15 @@ export async function registerRoutes(
         }
       }
 
-      // Determine shipping cost (may be free due to coupon or threshold)
-      let shippingCost =
-        typeof clientShippingCost === "number" && clientShippingCost >= 0
-          ? clientShippingCost
-          : 25;
-      if (validatedCoupon?.freeShipping) {
-        shippingCost = 0;
-      }
+      // Shipping is the price this server quoted, or free by coupon/threshold
+      const freeShippingThreshold = parseFloat(
+        (await storage.getStoreSetting("free_shipping_threshold")) || "0",
+      );
+      const hasFreeShipping =
+        !!validatedCoupon?.freeShipping ||
+        (freeShippingThreshold > 0 && subtotal >= freeShippingThreshold);
+      const shippingCost = hasFreeShipping ? 0 : shippingQuote.price;
+      const shippingMethod = describeShippingMethod(shippingQuote);
 
       // Validate and clamp cashback discount
       const prefUser = req.user as any;
@@ -2424,8 +2402,8 @@ export async function registerRoutes(
       if (shippingCost > 0) {
         mpItems.push({
           id: "shipping",
-          title: `Frete (${shippingMethod || "PAC"})`,
-          description: `Entrega do pedido via ${shippingMethod || "PAC"}`,
+          title: `Frete (${shippingQuote.service || "PAC"})`,
+          description: `Entrega do pedido via ${shippingQuote.service || "PAC"}`,
           quantity: 1,
           unit_price: shippingCost,
           currency_id: "BRL",
@@ -2446,21 +2424,20 @@ export async function registerRoutes(
         return res
           .status(500)
           .json({
-            error: "Payment total calculation error. Please try again.",
+            error: "Não foi possível calcular o total. Tente novamente.",
           });
       }
 
       const preference = await createPaymentPreference({
         items: mpItems,
         external_reference: externalReference,
-        payer: payer
-          ? {
-              email: payer.email,
-              name: payer.name?.trim().split(/\s+/)[0],
-              surname:
-                payer.name?.trim().split(/\s+/).slice(1).join(" ") || undefined,
-            }
-          : undefined,
+        payer: {
+          email: shippingInfo.shippingEmail,
+          name: shippingInfo.shippingName.split(/\s+/)[0],
+          surname:
+            shippingInfo.shippingName.split(/\s+/).slice(1).join(" ") ||
+            undefined,
+        },
       });
 
       // Check if user is authenticated
@@ -2468,9 +2445,9 @@ export async function registerRoutes(
 
       const pendingOrderData = JSON.stringify({
         shippingInfo,
-        fiscalData: clientFiscalData || null,
+        fiscalData,
         shippingCost,
-        shippingMethod: shippingMethod || "PAC",
+        shippingMethod,
         userId: user?.id || null,
         couponCode: validatedCoupon?.code || null,
         couponId: validatedCoupon?.id || null,
@@ -2498,8 +2475,8 @@ export async function registerRoutes(
         status: "pending",
         amount: serverTotal.toFixed(2),
         currency: "BRL",
-        payerEmail: payer?.email || null,
-        payerName: payer?.name || null,
+        payerEmail: shippingInfo.shippingEmail,
+        payerName: shippingInfo.shippingName,
         externalReference,
         pendingOrderData,
         userId: user?.id || null,
@@ -2527,22 +2504,22 @@ export async function registerRoutes(
   app.post("/api/payments/:paymentId/retry", async (req, res, next) => {
     try {
       if (!isMercadoPagoConfigured()) {
-        return res.status(503).json({ error: "Payment system not configured" });
+        return res.status(503).json({ error: "O pagamento pelo site está indisponível agora" });
       }
 
       const { paymentId } = req.params;
       const payment = await storage.getPayment(paymentId);
 
       if (!payment) {
-        return res.status(404).json({ error: "Payment not found" });
+        return res.status(404).json({ error: "Pagamento não encontrado" });
       }
 
       // Ownership check: only the payment owner or an admin can retry
       const reqUser = req.isAuthenticated() ? (req.user as any) : null;
-      const isOwner = reqUser && (payment.userId === reqUser.id || payment.payerEmail === reqUser.email);
+      const isOwner = ownsRecord(reqUser, payment.userId, payment.payerEmail);
       const isAdmin = reqUser?.role === "admin";
       if (!isOwner && !isAdmin) {
-        return res.status(403).json({ error: "Access denied" });
+        return res.status(403).json({ error: "Acesso negado" });
       }
 
       if (!payment.pendingOrderData) {
@@ -2550,7 +2527,7 @@ export async function registerRoutes(
       }
 
       if (payment.status === "approved") {
-        return res.status(400).json({ error: "Payment already completed" });
+        return res.status(400).json({ error: "Este pedido já foi pago" });
       }
 
       const pendingData = JSON.parse(payment.pendingOrderData);
@@ -2617,11 +2594,12 @@ export async function registerRoutes(
           ? savedSubtotal
           : subtotal;
 
-      // Use saved discount and shipping from original order
+      // Use every discount and the shipping saved with the original order
       const discountAmount =
-        typeof savedDiscount === "number" && savedDiscount >= 0
-          ? savedDiscount
-          : 0;
+        savedAmount(savedDiscount) +
+        savedAmount(pendingData.cashbackDiscount) +
+        savedAmount(pendingData.referralRewardAmount) +
+        savedAmount(pendingData.referredDiscount);
       const shippingCost =
         typeof savedShippingCost === "number" && savedShippingCost >= 0
           ? savedShippingCost
@@ -2708,7 +2686,7 @@ export async function registerRoutes(
         return res
           .status(500)
           .json({
-            error: "Payment total calculation error. Please try again.",
+            error: "Não foi possível calcular o total. Tente novamente.",
           });
       }
 
@@ -2747,10 +2725,10 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/payments/webhook", async (req, res, next) => {
+  app.post("/api/payments/webhook", webhookRateLimiter, async (req, res) => {
     const xSignature = req.headers["x-signature"] as string | undefined;
     const xRequestId = req.headers["x-request-id"] as string | undefined;
-    const dataId = req.body.data?.id?.toString();
+    const dataId = req.body?.data?.id?.toString();
     const webhookSecret = process.env.MERCADOPAGO_WEBHOOK_SECRET;
 
     if (webhookSecret && xSignature && xRequestId && dataId) {
@@ -2775,24 +2753,25 @@ export async function registerRoutes(
       );
     }
 
-    res.sendStatus(200);
+    // Notifications without a signature are still accepted: nothing in the body
+    // is trusted, the payment is always read back from Mercado Pago.
+    const { action, type } = req.body;
+    const isPaymentEvent =
+      type === "payment" ||
+      action === "payment.created" ||
+      action === "payment.updated";
+    if (!isPaymentEvent || !dataId || !/^\d{1,32}$/.test(dataId)) {
+      return res.sendStatus(200);
+    }
 
     try {
-      console.log("Webhook received:", JSON.stringify(req.body, null, 2));
-
-      const { action, data, type } = req.body;
-
-      if (type === "payment" && data?.id) {
-        await processPaymentWebhook(data.id.toString(), storage);
-      }
-
-      if (action === "payment.created" || action === "payment.updated") {
-        if (data?.id) {
-          await processPaymentWebhook(data.id.toString(), storage);
-        }
-      }
-    } catch (error) {
-      console.error("Webhook processing error:", error);
+      await processPaymentWebhook(dataId);
+      res.sendStatus(200);
+    } catch (error: any) {
+      console.error(`[payments] webhook ${dataId} failed:`, error);
+      // Unknown payments (such as the panel's test notice) are done with; any
+      // other failure answers 500 so Mercado Pago sends the notice again.
+      res.sendStatus(error?.status === 404 ? 200 : 500);
     }
   });
 
@@ -2845,334 +2824,44 @@ export async function registerRoutes(
     }
   }
 
-  async function processPaymentWebhook(paymentId: string, storage: any) {
-    try {
-      console.log(`Processing payment webhook for ID: ${paymentId}`);
+  async function processPaymentWebhook(paymentId: string) {
+    const gateway = await getPaymentDetails(paymentId);
+    if (!gateway.external_reference) return;
 
-      const paymentDetails = await getPaymentDetails(paymentId);
-      console.log(
-        "Payment details from MP:",
-        JSON.stringify(paymentDetails, null, 2),
-      );
-
-      if (!paymentDetails.external_reference) {
-        console.log("No external reference found, skipping");
-        return;
-      }
-
-      const existingPayment = await storage.getPaymentByExternalReference(
-        paymentDetails.external_reference,
-      );
-
-      if (!existingPayment) {
-        console.log(
-          `No payment found for external reference: ${paymentDetails.external_reference}`,
-        );
-        return;
-      }
-
-      console.log(
-        `Found payment in DB: ${existingPayment.id}, current status: ${existingPayment.status}`,
-      );
-
-      await storage.updatePayment(existingPayment.id, {
-        mercadoPagoId: paymentDetails.id,
-        status: paymentDetails.status || "unknown",
-        statusDetail: paymentDetails.status_detail || null,
-        paymentMethod: paymentDetails.payment_method_id || null,
-        paymentType: paymentDetails.payment_type_id || null,
-        payerEmail: paymentDetails.payer?.email || existingPayment.payerEmail,
-      });
-
-      console.log(`Updated payment status to: ${paymentDetails.status}`);
-
-      if (existingPayment.orderId && paymentDetails.status === "approved") {
-        await storage.updateOrderStatus(existingPayment.orderId, "processing");
-        console.log(`Updated order ${existingPayment.orderId} to processing`);
-
-        // Send payment confirmation emails
-        const protocol = "https";
-        const host = process.env.REPLIT_DEV_DOMAIN || "localhost:5000";
-        const baseUrl = `${protocol}://${host}`;
-        sendOrderNotifications(existingPayment.orderId, baseUrl, true).catch(
-          console.error,
-        );
-        console.log(
-          `Sent payment confirmation emails for order ${existingPayment.orderId}`,
-        );
-        return;
-      }
-
-      if (
-        !existingPayment.orderId &&
-        paymentDetails.status === "approved" &&
-        existingPayment.pendingOrderData
-      ) {
-        console.log(
-          "Payment approved and no order exists, creating order from webhook...",
-        );
-
-        try {
-          const pendingData = JSON.parse(existingPayment.pendingOrderData);
-          const {
-            shippingInfo,
-            fiscalData: savedFiscalData,
-            items,
-            shippingCost: savedShippingCost,
-            shippingMethod: savedShippingMethod,
-            userId: savedUserId,
-            couponCode: savedCouponCode,
-            couponId: savedCouponId,
-            discountAmount: savedDiscountAmount,
-            subtotal: savedSubtotal,
-            cashbackDiscount: savedCashbackDiscount,
-            referralRewardAmount: savedReferralRewardAmount,
-            referralCode: savedReferralCode,
-            useReferralReward: savedUseReferralReward,
-            referralRewardId: savedReferralRewardId,
-            referredDiscount: savedReferredDiscount,
-          } = pendingData;
-
-          if (!shippingInfo || !items || items.length === 0) {
-            console.error("Incomplete pending order data");
-            return;
-          }
-
-          // Use saved prices from original order to ensure consistency
-          let calculatedSubtotal = 0;
-          const validatedItems: Array<{
-            productId: string;
-            productName: string;
-            quantity: number;
-            price: string;
-            orderId: string;
-            selectedSize?: string | null;
-          }> = [];
-
-          for (const item of items) {
-            const product = await storage.getProduct(item.productId);
-            if (!product) {
-              console.error(`Product ${item.productId} not found`);
-              return;
-            }
-            const quantity = Math.min(
-              Math.max(1, parseInt(item.quantity) || 1),
-              99,
-            );
-            // Use saved price from original order, not current catalog price
-            const savedPrice = item.price
-              ? parseFloat(item.price)
-              : parseFloat(product.price);
-            calculatedSubtotal += savedPrice * quantity;
-            validatedItems.push({
-              productId: product.id,
-              productName: item.productName || product.name,
-              quantity,
-              price: savedPrice.toFixed(2),
-              orderId: "",
-              selectedSize: item.selectedSize || null,
-            });
-          }
-
-          // Use saved subtotal if available, otherwise use calculated
-          const subtotal =
-            typeof savedSubtotal === "number" && savedSubtotal > 0
-              ? savedSubtotal
-              : calculatedSubtotal;
-
-          // Apply saved discounts (coupon + cashback + referral reward + referred discount)
-          const couponDiscount =
-            typeof savedDiscountAmount === "number" && savedDiscountAmount >= 0
-              ? savedDiscountAmount
-              : 0;
-          const cbDiscount = typeof savedCashbackDiscount === "number" && savedCashbackDiscount >= 0 ? savedCashbackDiscount : 0;
-          const refRewardDiscount = typeof savedReferralRewardAmount === "number" && savedReferralRewardAmount >= 0 ? savedReferralRewardAmount : 0;
-          const refReferredDiscount = typeof savedReferredDiscount === "number" && savedReferredDiscount >= 0 ? savedReferredDiscount : 0;
-          const totalAllDiscounts = couponDiscount + cbDiscount + refRewardDiscount + refReferredDiscount;
-
-          const shippingCost =
-            typeof savedShippingCost === "number" && savedShippingCost >= 0
-              ? savedShippingCost
-              : 25;
-          const serverTotal = Math.max(
-            0,
-            subtotal - totalAllDiscounts + shippingCost,
-          );
-
-          // Increment coupon usage if a coupon was used
-          if (savedCouponId) {
-            try {
-              await storage.incrementCouponUsage(savedCouponId);
-              console.log(`Incremented usage for coupon ${savedCouponId}`);
-            } catch (couponErr) {
-              console.error("Error incrementing coupon usage:", couponErr);
-            }
-          }
-
-          // Fallback: if userId not in session/payment, look up by shipping email
-          let webhookEffectiveUserId = savedUserId || existingPayment.userId;
-          if (!webhookEffectiveUserId && shippingInfo?.shippingEmail) {
-            const userByEmail = await storage.getUserByEmail(shippingInfo.shippingEmail);
-            if (userByEmail) webhookEffectiveUserId = userByEmail.id;
-          }
-
-          const orderNumber = `${(process.env.ORDER_PREFIX || 'EG').toUpperCase()}${Date.now().toString(36).toUpperCase()}`;
-          const orderData: any = {
-            orderNumber,
-            totalAmount: serverTotal.toFixed(2),
-            subtotalAmount: subtotal.toFixed(2),
-            discountAmount: totalAllDiscounts > 0 ? totalAllDiscounts.toFixed(2) : "0",
-            couponDiscountAmount: couponDiscount > 0 ? couponDiscount.toFixed(2) : "0",
-            cashbackDiscountAmount: cbDiscount > 0 ? cbDiscount.toFixed(2) : "0",
-            referralDiscountAmount: refRewardDiscount > 0 ? refRewardDiscount.toFixed(2) : "0",
-            referredDiscountAmount: refReferredDiscount > 0 ? refReferredDiscount.toFixed(2) : "0",
-            couponCode: savedCouponCode || null,
-            status: "processing",
-            shippingName: shippingInfo.shippingName,
-            shippingEmail: shippingInfo.shippingEmail,
-            shippingAddress: shippingInfo.shippingAddress,
-            shippingCity: shippingInfo.shippingCity,
-            shippingZip: shippingInfo.shippingZip,
-            shippingCountry: shippingInfo.shippingCountry,
-            shippingPhone: shippingInfo.shippingPhone || null,
-            shippingCost: shippingCost.toFixed(2),
-            shippingMethod: savedShippingMethod || "Padrão",
-            paymentMethod: paymentDetails.payment_method_id || "mercadopago",
-            fiscalPersonType: savedFiscalData?.personType || null,
-            fiscalCpf: savedFiscalData?.cpf || null,
-            fiscalCnpj: savedFiscalData?.cnpj || null,
-            fiscalRazaoSocial: savedFiscalData?.razaoSocial || null,
-            fiscalInscricaoEstadual: savedFiscalData?.inscricaoEstadual || null,
-          };
-
-          // Use createOrder if user was authenticated, otherwise createGuestOrder
-          let order;
-          if (savedUserId || existingPayment.userId) {
-            orderData.userId = savedUserId || existingPayment.userId;
-            order = await storage.createOrder(orderData, validatedItems);
-          } else {
-            order = await storage.createGuestOrder(orderData, validatedItems);
-          }
-          await storage.updatePayment(existingPayment.id, {
-            orderId: order.id,
-          });
-
-          // Decrement stock for all items
-          const webhookSizedItems = validatedItems
-            .filter((i: any) => i.selectedSize)
-            .map((i: any) => ({ productId: i.productId, size: i.selectedSize!, quantity: i.quantity }));
-          if (webhookSizedItems.length > 0) {
-            storage.decrementSizeStock(webhookSizedItems).catch(console.error);
-          }
-          for (const item of validatedItems as any[]) {
-            if (!item.selectedSize) {
-              storage.decrementSimpleProductStock(item.productId, item.quantity).catch(console.error);
-            }
-          }
-          triggerLowStockAlerts(storage).catch(console.error);
-
-          // Credit earned cashback immediately after payment approval
-          if (webhookEffectiveUserId) {
-            storage.creditCashbackForOrder(order.id, webhookEffectiveUserId).catch((cbErr: any) => {
-              console.error("Error crediting cashback (webhook):", cbErr);
-            });
-          }
-
-          // Debit cashback if used
-          if (cbDiscount > 0 && webhookEffectiveUserId) {
-            try {
-              await storage.addCashbackTransaction({
-                userId: webhookEffectiveUserId,
-                orderId: order.id,
-                type: 'spent',
-                amount: String(cbDiscount),
-                description: `Cashback usado no pedido #${order.orderNumber}`,
-              });
-              await storage.updateUserCashbackBalance(webhookEffectiveUserId, -cbDiscount);
-            } catch (cbErr) {
-              console.error("Error debiting cashback (webhook):", cbErr);
-            }
-          }
-
-          // Create coupon redemption record for statistics
-          if (savedCouponId && couponDiscount > 0) {
-            try {
-              await storage.createCouponRedemption({
-                couponId: savedCouponId,
-                orderId: order.id,
-                userId: savedUserId || existingPayment.userId || null,
-                discountAmount: couponDiscount.toFixed(2),
-                orderTotalBeforeDiscount: subtotal.toFixed(2),
-              });
-              console.log(
-                `Created coupon redemption for order ${order.id}, coupon ${savedCouponId}`,
-              );
-            } catch (redemptionErr) {
-              console.error("Error creating coupon redemption:", redemptionErr);
-            }
-          }
-
-          // Process referral if applicable
-          if (savedReferralCode && webhookEffectiveUserId) {
-            storage.processReferralForOrder(
-              order.id,
-              savedReferralCode,
-              shippingInfo.shippingEmail,
-              webhookEffectiveUserId,
-              serverTotal,
-            ).catch((e: Error) => console.error("Error processing referral (webhook):", e));
-          }
-
-          const protocol = "https";
-          const host = process.env.REPLIT_DEV_DOMAIN || "localhost:5000";
-          const baseUrl = `${protocol}://${host}`;
-          sendOrderNotifications(order.id, baseUrl, true).catch(console.error);
-
-          // Mark referral reward as used if applicable
-          if (savedReferralRewardId && refRewardDiscount > 0) {
-            try {
-              await storage.useReferralReward(savedReferralRewardId, order.id);
-            } catch (refErr) {
-              console.error("Error marking referral reward as used (webhook):", refErr);
-            }
-          }
-
-          console.log(
-            `Order created from webhook: ${order.id} | total: R$${serverTotal.toFixed(2)} | coupon: R$${couponDiscount.toFixed(2)} | cashback: R$${cbDiscount.toFixed(2)} | referral: R$${refRewardDiscount.toFixed(2)} | referred: R$${refReferredDiscount.toFixed(2)}`,
-          );
-        } catch (orderError) {
-          console.error("Error creating order from webhook:", orderError);
-        }
-      }
-
-      if (
-        paymentDetails.status === "rejected" ||
-        paymentDetails.status === "cancelled"
-      ) {
-        console.log(
-          `Payment ${paymentId} was ${paymentDetails.status}: ${paymentDetails.status_detail}`,
-        );
-      }
-    } catch (err) {
-      console.error("Error processing webhook payment:", err);
+    const payment = await storage.getPaymentByExternalReference(
+      gateway.external_reference,
+    );
+    if (!payment) {
+      console.warn(`[payments] webhook ${paymentId}: no matching record`);
+      return;
     }
+
+    const result = await settlePayment(payment.id, gateway);
+    console.log(
+      `[payments] webhook ${paymentId}: ${gateway.status} -> ${result.outcome}`,
+    );
   }
+
+  // Only the owner (or an admin) sees the full record. Anyone else holding the
+  // reference learns the status and nothing personal.
+  const publicPaymentView = (payment: Payment, user: any) =>
+    user?.role === "admin" ||
+    ownsRecord(user, payment.userId, payment.payerEmail)
+      ? payment
+      : {
+          id: payment.id,
+          status: payment.status,
+          amount: payment.amount,
+          currency: payment.currency,
+        };
 
   app.get("/api/payments/:id", async (req, res, next) => {
     try {
       const payment = await storage.getPayment(req.params.id);
       if (!payment) {
-        return res.status(404).json({ error: "Payment not found" });
+        return res.status(404).json({ error: "Pagamento não encontrado" });
       }
-      // Strip sensitive PII (pendingOrderData) unless the requester is the owner or an admin
-      const reqUser = req.isAuthenticated() ? (req.user as any) : null;
-      const isOwner = reqUser && (payment.userId === reqUser.id || payment.payerEmail === reqUser.email);
-      const isAdmin = reqUser?.role === "admin";
-      if (!isOwner && !isAdmin) {
-        const { pendingOrderData, ...safePayment } = payment as any;
-        return res.json(safePayment);
-      }
-      res.json(payment);
+      res.json(publicPaymentView(payment, req.user));
     } catch (error) {
       next(error);
     }
@@ -3184,17 +2873,9 @@ export async function registerRoutes(
         req.params.externalReference,
       );
       if (!payment) {
-        return res.status(404).json({ error: "Payment not found" });
+        return res.status(404).json({ error: "Pagamento não encontrado" });
       }
-      // Strip sensitive PII unless the requester is the owner or an admin
-      const reqUser = req.isAuthenticated() ? (req.user as any) : null;
-      const isOwner = reqUser && (payment.userId === reqUser.id || payment.payerEmail === reqUser.email);
-      const isAdmin = reqUser?.role === "admin";
-      if (!isOwner && !isAdmin) {
-        const { pendingOrderData, ...safePayment } = payment as any;
-        return res.json(safePayment);
-      }
-      res.json(payment);
+      res.json(publicPaymentView(payment, req.user));
     } catch (error) {
       next(error);
     }
@@ -3240,7 +2921,7 @@ export async function registerRoutes(
     try {
       const orderData = await storage.getOrderWithItems(req.params.id);
       if (!orderData) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
       res.json(orderData);
     } catch (error) {
@@ -3256,7 +2937,7 @@ export async function registerRoutes(
 
       const order = await storage.getOrderWithItems(req.params.id);
       if (!order) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
 
       const STORE_ORIGIN_ZIP = process.env.STORE_ORIGIN_ZIP || "36015260";
@@ -3325,7 +3006,7 @@ export async function registerRoutes(
 
       const order = await storage.getOrder(req.params.id);
       if (!order) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
       if (!order.loggiKey) {
         return res.status(400).json({ error: "No Loggi shipment found for this order. Create a shipment first." });
@@ -3347,7 +3028,7 @@ export async function registerRoutes(
 
       const order = await storage.getOrder(req.params.id);
       if (!order) {
-        return res.status(404).json({ error: "Order not found" });
+        return res.status(404).json({ error: "Pedido não encontrado" });
       }
 
       const trackingId = order.loggiKey || order.trackingCode;
@@ -3629,275 +3310,70 @@ export async function registerRoutes(
     },
   );
 
-  app.post("/api/payments/verify-and-create-order", async (req, res, next) => {
+  app.post("/api/payments/verify-and-create-order", paymentVerifyRateLimiter, async (req, res, next) => {
     try {
-      const { externalReference, paymentId } = req.body;
-
-      if (!externalReference) {
-        return res.status(400).json({ error: "External reference required" });
+      const { externalReference } = req.body;
+      if (!externalReference || typeof externalReference !== "string") {
+        return res.status(400).json({ error: "Referência do pagamento ausente" });
       }
+      // Mercado Pago ids are numeric; its return URL sends the text "null" when
+      // the buyer leaves without paying.
+      const paymentId = /^\d{1,32}$/.test(String(req.body.paymentId ?? ""))
+        ? String(req.body.paymentId)
+        : null;
 
-      let payment =
+      const payment =
         await storage.getPaymentByExternalReference(externalReference);
       if (!payment) {
-        return res.status(404).json({ error: "Payment not found" });
+        return res.status(404).json({ error: "Pagamento não encontrado" });
       }
 
-      if (payment.orderId) {
-        const existingOrder = await storage.getOrder(payment.orderId);
-        if (existingOrder) {
-          return res.json({ order: existingOrder, alreadyCreated: true });
-        }
-      }
-
-      let verifiedStatus = payment.status;
-
-      if (paymentId && isMercadoPagoConfigured()) {
+      let gateway: GatewaySnapshot | null = null;
+      if (!payment.orderId && isMercadoPagoConfigured()) {
         try {
-          const mpPayment = await getPaymentDetails(paymentId);
-          verifiedStatus = mpPayment.status || "unknown";
-
-          await storage.updatePayment(payment.id, {
-            mercadoPagoId: mpPayment.id,
-            status: verifiedStatus,
-            statusDetail: mpPayment.status_detail || null,
-            paymentMethod: mpPayment.payment_method_id || null,
-            paymentType: mpPayment.payment_type_id || null,
-            payerEmail: mpPayment.payer?.email || payment.payerEmail,
-          });
-
-          payment =
-            await storage.getPaymentByExternalReference(externalReference);
-          if (!payment) {
-            return res
-              .status(404)
-              .json({ error: "Payment not found after update" });
+          if (paymentId) {
+            gateway = await getPaymentDetails(paymentId);
+          } else if (payment.status !== "approved") {
+            const attempts =
+              await searchPaymentsByExternalReference(externalReference);
+            gateway =
+              attempts.find((attempt) => attempt.status === "approved") ??
+              attempts[0] ??
+              null;
           }
         } catch (mpError) {
-          console.error("Error verifying with MP API:", mpError);
+          console.error(
+            `[payments] could not check ${payment.id} with Mercado Pago:`,
+            mpError,
+          );
         }
       }
 
-      if (
-        !paymentId &&
-        isMercadoPagoConfigured() &&
-        payment &&
-        payment.status === "pending"
-      ) {
-        try {
-          const mpPayments =
-            await searchPaymentsByExternalReference(externalReference);
-          if (mpPayments.length > 0) {
-            const latestPayment = mpPayments[0];
-            verifiedStatus = latestPayment.status || "pending";
-
-            await storage.updatePayment(payment.id, {
-              mercadoPagoId: latestPayment.id?.toString(),
-              status: verifiedStatus,
-              statusDetail: latestPayment.status_detail || null,
-              paymentMethod: latestPayment.payment_method_id || null,
-              paymentType: latestPayment.payment_type_id || null,
-            });
-
-            payment =
-              await storage.getPaymentByExternalReference(externalReference);
-          }
-        } catch (searchError) {
-          console.error("Error searching MP payments:", searchError);
+      const result = await settlePayment(payment.id, gateway);
+      switch (result.outcome) {
+        case "order": {
+          const { id, orderNumber, status, totalAmount } = result.order;
+          return res.json({
+            order: { id, orderNumber, status, totalAmount },
+            ...(result.created ? { created: true } : { alreadyCreated: true }),
+          });
         }
-      }
-
-      if (!payment) {
-        return res.status(404).json({ error: "Payment not found" });
-      }
-
-      if (payment.status !== "approved") {
-        return res
-          .status(400)
-          .json({ error: "Payment not approved", status: payment.status });
-      }
-
-      if (!payment.pendingOrderData) {
-        return res.status(400).json({ error: "No pending order data found" });
-      }
-
-      let pendingData;
-      try {
-        pendingData = JSON.parse(payment.pendingOrderData);
-      } catch {
-        return res.status(400).json({ error: "Invalid pending order data" });
-      }
-
-      const {
-        shippingInfo,
-        fiscalData: spFiscalData,
-        items,
-        shippingCost: savedShippingCost,
-        shippingMethod: savedShippingMethod,
-        couponCode: spCouponCode,
-        couponId: spCouponId,
-        discountAmount: spDiscountAmount,
-        subtotal: spSavedSubtotal,
-        cashbackDiscount: spCashbackDiscount,
-        referralRewardAmount: spReferralRewardAmount,
-        referralRewardId: spReferralRewardId,
-        referralCode: spReferralCode,
-        referredDiscount: spReferredDiscount,
-      } = pendingData;
-      if (!shippingInfo || !items || items.length === 0) {
-        return res.status(400).json({ error: "Incomplete pending order data" });
-      }
-
-      // Use saved prices (with promotions already applied) from original preference
-      let calculatedSubtotal = 0;
-      const validatedItems: Array<{
-        productId: string;
-        productName: string;
-        quantity: number;
-        price: string;
-        orderId: string;
-        selectedSize?: string | null;
-      }> = [];
-
-      for (const item of items) {
-        const product = await storage.getProduct(item.productId);
-        if (!product) {
+        case "not_approved":
           return res
             .status(400)
-            .json({ error: `Product ${item.productId} not found` });
-        }
-        const quantity = Math.min(
-          Math.max(1, parseInt(item.quantity) || 1),
-          99,
-        );
-        const savedItemPrice = item.price ? parseFloat(item.price) : parseFloat(product.price);
-        calculatedSubtotal += savedItemPrice * quantity;
-        validatedItems.push({
-          productId: product.id,
-          productName: item.productName || product.name,
-          quantity,
-          price: savedItemPrice.toFixed(2),
-          orderId: "",
-          selectedSize: item.selectedSize || null,
-        });
-      }
-
-      const spSubtotal = typeof spSavedSubtotal === "number" && spSavedSubtotal > 0 ? spSavedSubtotal : calculatedSubtotal;
-      const spCouponDiscount = typeof spDiscountAmount === "number" && spDiscountAmount >= 0 ? spDiscountAmount : 0;
-      const spCbDiscount = typeof spCashbackDiscount === "number" && spCashbackDiscount >= 0 ? spCashbackDiscount : 0;
-      const spReferralReward = typeof spReferralRewardAmount === "number" && spReferralRewardAmount >= 0 ? spReferralRewardAmount : 0;
-      const spRefDiscount = typeof spReferredDiscount === "number" && spReferredDiscount >= 0 ? spReferredDiscount : 0;
-      const spTotalDiscount = spCouponDiscount + spCbDiscount + spReferralReward + spRefDiscount;
-
-      const shippingCost =
-        typeof savedShippingCost === "number" && savedShippingCost >= 0
-          ? savedShippingCost
-          : 25;
-      const serverTotal = Math.max(0, spSubtotal - spTotalDiscount + shippingCost);
-
-      // Increment coupon usage
-      if (spCouponId) {
-        storage.incrementCouponUsage(spCouponId).catch((e: Error) => console.error("Error incrementing coupon (success):", e));
-      }
-
-      const user = req.user as any;
-      const successEffectiveUserId = user?.id || pendingData.userId || payment.userId;
-
-      const orderNumber = `${(process.env.ORDER_PREFIX || 'EG').toUpperCase()}${Date.now().toString(36).toUpperCase()}`;
-      const orderData: any = {
-        orderNumber,
-        totalAmount: serverTotal.toFixed(2),
-        subtotalAmount: spSubtotal.toFixed(2),
-        discountAmount: spTotalDiscount > 0 ? spTotalDiscount.toFixed(2) : "0",
-        couponDiscountAmount: spCouponDiscount > 0 ? spCouponDiscount.toFixed(2) : "0",
-        cashbackDiscountAmount: spCbDiscount > 0 ? spCbDiscount.toFixed(2) : "0",
-        referralDiscountAmount: spReferralReward > 0 ? spReferralReward.toFixed(2) : "0",
-        referredDiscountAmount: spRefDiscount > 0 ? spRefDiscount.toFixed(2) : "0",
-        couponCode: spCouponCode || null,
-        status: payment.status === "approved" ? "processing" : "pending",
-        shippingName: shippingInfo.shippingName,
-        shippingEmail: shippingInfo.shippingEmail,
-        shippingAddress: shippingInfo.shippingAddress,
-        shippingCity: shippingInfo.shippingCity,
-        shippingZip: shippingInfo.shippingZip,
-        shippingCountry: shippingInfo.shippingCountry,
-        shippingPhone: shippingInfo.shippingPhone || null,
-        shippingCost: shippingCost.toFixed(2),
-        shippingMethod: savedShippingMethod || "Padrão",
-        paymentMethod: payment.paymentMethod || "mercadopago",
-        fiscalPersonType: spFiscalData?.personType || null,
-        fiscalCpf: spFiscalData?.cpf || null,
-        fiscalCnpj: spFiscalData?.cnpj || null,
-        fiscalRazaoSocial: spFiscalData?.razaoSocial || null,
-        fiscalInscricaoEstadual: spFiscalData?.inscricaoEstadual || null,
-      };
-
-      let order;
-
-      if (successEffectiveUserId) {
-        orderData.userId = successEffectiveUserId;
-        order = await storage.createOrder(orderData, validatedItems);
-        await storage.clearCart(successEffectiveUserId);
-      } else {
-        order = await storage.createGuestOrder(orderData, validatedItems);
-      }
-
-      await storage.updatePayment(payment.id, { orderId: order.id });
-
-      // Decrement stock for all items
-      const sizedItemsWh = validatedItems
-        .filter((i: any) => i.selectedSize)
-        .map((i: any) => ({ productId: i.productId, size: i.selectedSize!, quantity: i.quantity }));
-      if (sizedItemsWh.length > 0) {
-        storage.decrementSizeStock(sizedItemsWh).catch(console.error);
-      }
-      for (const item of validatedItems as any[]) {
-        if (!item.selectedSize) {
-          storage.decrementSimpleProductStock(item.productId, item.quantity).catch(console.error);
-        }
-      }
-      triggerLowStockAlerts(storage).catch(console.error);
-
-      // Debit cashback if used
-      if (spCbDiscount > 0 && successEffectiveUserId) {
-        try {
-          await storage.addCashbackTransaction({
-            userId: successEffectiveUserId,
-            orderId: order.id,
-            type: 'spent',
-            amount: String(spCbDiscount),
-            description: `Cashback usado no pedido #${order.orderNumber}`,
+            .json({ error: "Payment not approved", status: result.status });
+        case "mismatch":
+          return res
+            .status(400)
+            .json({ error: "Este pagamento não corresponde a este pedido" });
+        case "not_found":
+          return res.status(404).json({ error: "Pagamento não encontrado" });
+        default:
+          return res.status(500).json({
+            error:
+              "Seu pagamento foi aprovado, mas não conseguimos registrar o pedido. Fale com a loja informando a referência do pagamento.",
           });
-          await storage.updateUserCashbackBalance(successEffectiveUserId, -spCbDiscount);
-        } catch (cbErr) {
-          console.error("Error debiting cashback (success):", cbErr);
-        }
       }
-
-      // Mark referral reward as used if applicable
-      if (spReferralRewardId && spReferralReward > 0) {
-        try {
-          await storage.useReferralReward(spReferralRewardId, order.id);
-        } catch (refErr) {
-          console.error("Error marking referral reward as used (pay-order):", refErr);
-        }
-      }
-
-      // Process referral if applicable
-      if (spReferralCode && successEffectiveUserId) {
-        storage.processReferralForOrder(
-          order.id,
-          spReferralCode,
-          shippingInfo.shippingEmail,
-          successEffectiveUserId,
-          serverTotal,
-        ).catch((e: Error) => console.error("Error processing referral (success):", e));
-      }
-
-      const baseUrl = getBaseUrl(req);
-      sendOrderNotifications(order.id, baseUrl, true).catch(console.error);
-
-      res.json({ order, created: true });
     } catch (error) {
       next(error);
     }
@@ -3959,7 +3435,7 @@ export async function registerRoutes(
     try {
       const coupon = await storage.getCoupon(req.params.id);
       if (!coupon) {
-        return res.status(404).json({ error: "Coupon not found" });
+        return res.status(404).json({ error: "Cupom não encontrado" });
       }
       res.json(coupon);
     } catch (error) {
@@ -3984,7 +3460,7 @@ export async function registerRoutes(
     try {
       const coupon = await storage.updateCoupon(req.params.id, req.body);
       if (!coupon) {
-        return res.status(404).json({ error: "Coupon not found" });
+        return res.status(404).json({ error: "Cupom não encontrado" });
       }
       res.json(coupon);
     } catch (error) {
@@ -3996,7 +3472,7 @@ export async function registerRoutes(
     try {
       const success = await storage.deleteCoupon(req.params.id);
       if (!success) {
-        return res.status(404).json({ error: "Coupon not found" });
+        return res.status(404).json({ error: "Cupom não encontrado" });
       }
       res.status(204).send();
     } catch (error) {
@@ -4032,26 +3508,26 @@ export async function registerRoutes(
       const { code, cartItems: items, subtotal } = req.body;
 
       if (!code) {
-        return res.status(400).json({ error: "Coupon code is required" });
+        return res.status(400).json({ error: "Informe o código do cupom" });
       }
 
       const coupon = await storage.getCouponByCode(code);
       if (!coupon) {
-        return res.status(404).json({ error: "Coupon not found" });
+        return res.status(404).json({ error: "Cupom não encontrado" });
       }
 
       // Check if coupon is active
       if (!coupon.isActive) {
-        return res.status(400).json({ error: "Coupon is not active" });
+        return res.status(400).json({ error: "Este cupom não está ativo" });
       }
 
       // Check date validity
       const now = new Date();
       if (coupon.startDate && new Date(coupon.startDate) > now) {
-        return res.status(400).json({ error: "Coupon is not yet valid" });
+        return res.status(400).json({ error: "Este cupom ainda não começou a valer" });
       }
       if (coupon.expiresAt && new Date(coupon.expiresAt) < now) {
-        return res.status(400).json({ error: "Coupon has expired" });
+        return res.status(400).json({ error: "Este cupom expirou" });
       }
 
       // Check usage limits
@@ -4059,7 +3535,7 @@ export async function registerRoutes(
         coupon.maxUsageCount &&
         coupon.currentUsageCount >= coupon.maxUsageCount
       ) {
-        return res.status(400).json({ error: "Coupon usage limit reached" });
+        return res.status(400).json({ error: "Este cupom atingiu o limite de uso" });
       }
 
       // Check minimum order amount
@@ -4069,7 +3545,7 @@ export async function registerRoutes(
         orderSubtotal < parseFloat(coupon.minOrderAmount)
       ) {
         return res.status(400).json({
-          error: `Minimum order of R$ ${parseFloat(coupon.minOrderAmount).toFixed(2)} required`,
+          error: `Este cupom vale para compras a partir de R$ ${parseFloat(coupon.minOrderAmount).toFixed(2).replace(".", ",")}`,
         });
       }
 
@@ -4089,7 +3565,7 @@ export async function registerRoutes(
         if (eligibleSubtotal === 0) {
           return res
             .status(400)
-            .json({ error: "Coupon does not apply to any items in cart" });
+            .json({ error: "Este cupom não vale para os itens da sacola" });
         }
       } else if (
         coupon.appliesTo === "collections" &&
@@ -4106,7 +3582,7 @@ export async function registerRoutes(
         if (eligibleSubtotal === 0) {
           return res
             .status(400)
-            .json({ error: "Coupon does not apply to any items in cart" });
+            .json({ error: "Este cupom não vale para os itens da sacola" });
         }
       }
 
@@ -4165,7 +3641,7 @@ export async function registerRoutes(
 
       // Check ownership or admin
       if (ticket.userId !== user.id && user.role !== "admin") {
-        return res.status(403).json({ error: "Access denied" });
+        return res.status(403).json({ error: "Acesso negado" });
       }
 
       const messages = await storage.getTicketMessages(ticket.id);
@@ -4181,33 +3657,34 @@ export async function registerRoutes(
   });
 
   // Customer: Create new ticket
-  app.post("/api/support/tickets", requireAuth, async (req, res, next) => {
+  app.post("/api/support/tickets", requireAuth, supportRateLimiter, async (req, res, next) => {
     try {
       const user = req.user as any;
-      const { subject, message, orderId } = req.body;
-
-      if (!subject || !message) {
+      const ticketInput = supportTicketSchema.safeParse(req.body);
+      if (!ticketInput.success) {
         return res
           .status(400)
-          .json({ error: "Subject and message are required" });
+          .json({ error: "Preencha o assunto e a mensagem" });
       }
+      const { subject, message, orderId } = ticketInput.data;
 
-      // Try to find the order by orderNumber or short ID
-      let finalOrderId = orderId || null;
+      // The reference may be an order number or the start of an order id, but it
+      // is only ever looked up among this customer's own orders.
+      let finalOrderId: string | null = null;
       if (orderId) {
-        const allOrders = await storage.getAllOrders();
-        // Search by orderNumber first (e.g., MBMKX0UOIB), then by short ID
-        const foundOrder = allOrders.find(
-          (o) =>
-            o.orderNumber === orderId ||
-            (o.orderNumber &&
-              o.orderNumber.toUpperCase() === orderId.toUpperCase()) ||
-            o.id.startsWith(orderId) ||
-            (o.orderNumber && o.orderNumber.endsWith(orderId)),
+        const reference = orderId.toUpperCase();
+        const ownOrders = await storage.getUserOrders(
+          user.id,
+          verifiedEmail(user),
         );
-        if (foundOrder) {
-          finalOrderId = foundOrder.id;
-        }
+        const match = ownOrders.find(
+          (order) =>
+            order.orderNumber?.toUpperCase() === reference ||
+            (reference.length >= 6 &&
+              (order.id.toUpperCase().startsWith(reference) ||
+                order.orderNumber?.toUpperCase().endsWith(reference))),
+        );
+        finalOrderId = match?.id ?? null;
       }
 
       const ticket = await storage.createSupportTicket({
@@ -4230,7 +3707,7 @@ export async function registerRoutes(
       });
 
       // Send email notification to admins
-      const baseUrl = getBaseUrl(req);
+      const baseUrl = getPublicBaseUrl(req);
       sendSupportNotification(
         ticket.id,
         supportMessage.id,
@@ -4248,13 +3725,14 @@ export async function registerRoutes(
   app.post(
     "/api/support/tickets/:id/messages",
     requireAuth,
+    supportRateLimiter,
     async (req, res, next) => {
       try {
         const user = req.user as any;
         const { message } = req.body;
 
-        if (!message) {
-          return res.status(400).json({ error: "Message is required" });
+        if (typeof message !== "string" || !message.trim() || message.length > 5000) {
+          return res.status(400).json({ error: "Escreva uma mensagem de até 5000 caracteres" });
         }
 
         const ticket = await storage.getSupportTicket(req.params.id);
@@ -4264,7 +3742,7 @@ export async function registerRoutes(
 
         // Check access
         if (ticket.userId !== user.id && user.role !== "admin") {
-          return res.status(403).json({ error: "Access denied" });
+          return res.status(403).json({ error: "Acesso negado" });
         }
 
         if (ticket.status === "closed") {
@@ -4293,7 +3771,7 @@ export async function registerRoutes(
         }
 
         // Send email notification
-        const baseUrl = getBaseUrl(req);
+        const baseUrl = getPublicBaseUrl(req);
         sendSupportNotification(
           ticket.id,
           supportMessage.id,
@@ -4607,7 +4085,7 @@ export async function registerRoutes(
   app.get("/api/referral/code", requireAuth, async (req: any, res, next) => {
     try {
       const code = await storage.getOrCreateReferralCode(req.user.id);
-      const baseUrl = getBaseUrl(req);
+      const baseUrl = getPublicBaseUrl(req);
       res.json({ ...code, link: `${baseUrl}/ref/${code.code}` });
     } catch (error) { next(error); }
   });

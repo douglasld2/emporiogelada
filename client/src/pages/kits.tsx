@@ -1,270 +1,166 @@
-import { Link } from 'wouter';
-import { Navigation } from '@/components/Navigation';
+import { StorePage } from '@/components/StorePage';
 import { useKitsWithItems } from '@/lib/api';
-import { storeConfig } from '@/config/store';
-import { motion } from 'framer-motion';
-import { Gift, Package, ShoppingCart, Tag, Phone } from 'lucide-react';
-import logoImg from '/logo.png';
+import { Gift, MessageCircle, Package, ShoppingBag } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useCart } from '@/lib/CartContext';
+import { whatsappLink } from '@/lib/whatsapp';
+
+const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const formatPrice = (price: string | number) => currency.format(Number(price));
+
+const button =
+  'flex min-h-12 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors';
+const primary = `${button} bg-gold text-black hover:bg-[#d9bd88]`;
+const secondary = `${button} border border-gold/40 text-gold hover:bg-gold/10`;
 
 export default function KitsPage() {
   const { data: kitsData = [], isLoading } = useKitsWithItems();
   const { toast } = useToast();
   const { addKitToCart } = useCart();
 
-  const formatPrice = (price: string | number) =>
-    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(price));
-
-  const handleAddKit = async (kit: any, items: any[]) => {
-    if (!items || items.length === 0) {
-      toast({ title: 'Kit sem produtos', description: 'Este kit não possui produtos cadastrados.', variant: 'destructive' });
-      return;
-    }
+  const handleAddKit = async (kit: any, anchorProduct: any) => {
     try {
-      const anchorProduct = items[0]?.product;
-      if (!anchorProduct) {
-        toast({ title: 'Erro', description: 'Kit sem produto válido.', variant: 'destructive' });
-        return;
-      }
       await addKitToCart(kit, anchorProduct, 1);
-      toast({
-        title: 'Kit adicionado! 🎁',
-        description: `${kit.name} adicionado ao carrinho.`,
-      });
+      toast({ title: 'Kit adicionado', description: `${kit.name} está na sua sacola.` });
     } catch {
       toast({
-        title: 'Erro ao adicionar kit',
-        description: 'Tente novamente.',
+        title: 'Não foi possível adicionar o kit',
+        description: 'Tente novamente em instantes.',
         variant: 'destructive',
       });
     }
   };
 
   return (
-    <div className="min-h-screen" style={{ backgroundColor: "#000000" }}>
-      <Navigation />
-
-      {/* Hero */}
-      <section className="relative pt-32 pb-16 px-6 text-center text-white overflow-hidden">
-        <div
-          className="absolute inset-0 opacity-10"
-          style={{ backgroundImage: 'radial-gradient(circle at 50% 50%, #c9a96e 0%, transparent 70%)' }}
-        />
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5 }}
-          className="relative z-10"
-        >
-          <div
-            className="w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-6"
-            style={{ backgroundColor: 'rgba(201,169,110,0.15)', border: '1px solid rgba(201,169,110,0.4)' }}
-          >
-            <Gift className="w-8 h-8" style={{ color: '#c9a96e' }} />
-          </div>
-          <span className="text-xs uppercase tracking-[0.5em] block mb-3" style={{ color: '#c9a96e' }}>
-            Combinações exclusivas
-          </span>
-          <h1 className="text-5xl md:text-6xl font-serif mb-4">Kits & Presentes</h1>
-          <p className="text-gray-400 max-w-xl mx-auto text-lg">
-            Seleções especiais curadas pelo Empório Gelada para cada ocasião — churrasco, conveniência e muito mais.
-          </p>
-        </motion.div>
+    <StorePage>
+      <section className="px-6 pb-10 pt-28 text-center md:pb-14 md:pt-40">
+        <h1 className="mb-4 font-serif text-4xl leading-tight md:text-6xl">Kits & Presentes</h1>
+        <p className="mx-auto max-w-xl text-base leading-relaxed text-muted-foreground md:text-lg">
+          Seleções especiais curadas pelo Empório Gelada para cada ocasião: churrasco, conveniência e muito mais.
+        </p>
+        <div className="gold-ornament mt-6">
+          <span />
+        </div>
       </section>
 
-      {/* Kits Grid */}
-      <section className="container mx-auto px-6 pb-24">
+      <section className="container mx-auto px-4 pb-20 md:px-6">
         {isLoading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            {[1, 2, 3, 4].map(i => (
-              <div
-                key={i}
-                className="rounded-2xl animate-pulse"
-                style={{ backgroundColor: 'rgba(255,255,255,0.04)', height: 500 }}
-              />
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2" role="status" aria-label="Carregando kits">
+            {[1, 2].map(i => (
+              <div key={i} className="h-[30rem] animate-pulse rounded-xl bg-card" />
             ))}
           </div>
         ) : kitsData.length === 0 ? (
-          <div className="text-center py-20 text-gray-400">
-            <Package className="w-12 h-12 mx-auto mb-4 opacity-30" />
-            <p className="text-lg font-serif">Nenhum kit disponível no momento.</p>
+          <div className="py-16 text-center">
+            <Package className="mx-auto mb-4 h-12 w-12 text-gold/50" />
+            <p className="font-serif text-lg">Nenhum kit disponível no momento.</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-            {kitsData.map(({ kit, items }, idx) => (
-              <motion.div
-                key={kit.id}
-                initial={{ opacity: 0, y: 30 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: idx * 0.1, duration: 0.5 }}
-                className="rounded-2xl overflow-hidden flex flex-col"
-                style={{
-                  backgroundColor: 'rgba(255,255,255,0.04)',
-                  border: '1px solid rgba(201,169,110,0.15)',
-                }}
-              >
-                {/* Kit Image */}
-                <div className="relative" style={{ height: 260 }}>
-                  {kit.image ? (
-                    <img
-                      src={kit.image}
-                      alt={kit.name}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div
-                      className="w-full h-full flex items-center justify-center"
-                      style={{ backgroundColor: '#000000' }}
-                    >
-                      <Gift className="w-16 h-16 opacity-20" style={{ color: '#c9a96e' }} />
-                    </div>
-                  )}
-                  <div
-                    className="absolute inset-0"
-                    style={{ background: 'linear-gradient(to bottom, transparent 40%, rgba(16,16,40,0.95) 100%)' }}
-                  />
-                  {kit.promotionPrice && (
-                    <div
-                      className="absolute top-4 left-4 px-3 py-1 rounded-full text-xs font-bold"
-                      style={{ backgroundColor: '#8b1a1a', color: 'white' }}
-                    >
-                      PROMOÇÃO
-                    </div>
-                  )}
-                  <div className="absolute bottom-0 left-0 right-0 p-6">
-                    <h2 className="text-2xl font-serif text-white mb-1">{kit.name}</h2>
-                    <p className="text-gray-300 text-sm line-clamp-2">{kit.description}</p>
-                  </div>
-                </div>
-
-                {/* Kit Content */}
-                <div className="p-6 flex flex-col flex-1">
-                  {/* Items list */}
-                  {items.length > 0 && (
-                    <div className="mb-6">
-                      <span className="text-xs uppercase tracking-widest block mb-3" style={{ color: '#c9a96e' }}>
-                        O que está incluído:
+          <div className={`grid grid-cols-1 gap-6 ${kitsData.length === 1 ? 'mx-auto max-w-xl' : 'md:grid-cols-2'}`}>
+            {kitsData.map(({ kit, items }) => {
+              // The cart needs a product of the kit. Without one the kit is sold by WhatsApp.
+              const anchorProduct = items.find((item: any) => item.product)?.product;
+              const price = kit.promotionPrice ?? kit.price;
+              return (
+                <article key={kit.id} className="flex flex-col overflow-hidden rounded-xl border border-gold/20 bg-card">
+                  <div className="relative aspect-[16/10] overflow-hidden bg-black">
+                    {kit.image ? (
+                      <img src={kit.image} alt="" loading="lazy" className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center">
+                        <Gift className="h-14 w-14 text-gold/40" />
+                      </div>
+                    )}
+                    {kit.promotionPrice && (
+                      <span className="absolute left-4 top-4 rounded-full bg-wine px-3 py-1 text-xs font-semibold text-white">
+                        Promoção
                       </span>
-                      <ul className="space-y-2">
-                        {items.map((item: any) => (
-                          <li key={item.id} className="flex items-center gap-3 text-sm text-gray-300">
-                            <div
-                              className="w-8 h-8 rounded-lg overflow-hidden flex-shrink-0"
-                              style={{ border: '1px solid rgba(201,169,110,0.2)' }}
-                            >
-                              {item.product?.image ? (
-                                <img
-                                  src={item.product.image}
-                                  alt={item.product.name}
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <div
-                                  className="w-full h-full flex items-center justify-center"
-                                  style={{ backgroundColor: 'rgba(201,169,110,0.05)' }}
-                                >
-                                  <Package className="w-4 h-4 opacity-50" style={{ color: '#c9a96e' }} />
-                                </div>
-                              )}
-                            </div>
-                            <span className="flex-1 truncate">{item.product?.name}</span>
-                            {item.quantity > 1 && (
-                              <span
-                                className="text-xs px-2 py-0.5 rounded-full flex-shrink-0"
-                                style={{ backgroundColor: 'rgba(201,169,110,0.15)', color: '#c9a96e' }}
-                              >
-                                x{item.quantity}
-                              </span>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* Price + CTA */}
-                  <div className="mt-auto">
-                    <div className="flex items-end justify-between mb-4">
-                      <div>
-                        {kit.promotionPrice ? (
-                          <>
-                            <span className="text-gray-500 line-through text-sm block">
-                              {formatPrice(kit.price)}
-                            </span>
-                            <span className="text-3xl font-serif font-bold" style={{ color: '#c9a96e' }}>
-                              {formatPrice(kit.promotionPrice)}
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-3xl font-serif font-bold" style={{ color: '#c9a96e' }}>
-                            {formatPrice(kit.price)}
-                          </span>
-                        )}
-                        <span className="text-xs text-gray-500 block mt-0.5">kit completo</span>
-                      </div>
-                      <div className="flex items-center gap-1 text-xs text-gray-500">
-                        <Tag className="w-3 h-3" />
-                        <span>{items.length} iten{items.length !== 1 ? 's' : ''}</span>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() => handleAddKit(kit, items)}
-                      className="w-full py-3.5 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition-all duration-200 hover:brightness-110 active:scale-[0.98]"
-                      style={{ backgroundColor: '#c9a96e', color: '#000000' }}
-                      data-testid={`btn-add-kit-${kit.id}`}
-                    >
-                      <ShoppingCart className="w-4 h-4" />
-                      Adicionar ao Carrinho
-                    </button>
-
-                    <a
-                      href={`https://wa.me/${storeConfig.contact.phoneClean}?text=Olá! Tenho interesse no ${encodeURIComponent(kit.name)} por ${formatPrice(kit.price)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full mt-2 py-2.5 rounded-xl text-sm flex items-center justify-center gap-2 transition-all duration-200 hover:opacity-80"
-                      style={{ border: '1px solid rgba(201,169,110,0.3)', color: '#c9a96e' }}
-                      data-testid={`btn-whatsapp-kit-${kit.id}`}
-                    >
-                      <Phone className="w-4 h-4" />
-                      Consultar via WhatsApp
-                    </a>
+                    )}
                   </div>
-                </div>
-              </motion.div>
-            ))}
+
+                  <div className="flex flex-1 flex-col p-5 md:p-6">
+                    <h2 className="font-serif text-2xl leading-tight">{kit.name}</h2>
+                    {kit.description && (
+                      <p className="mt-2 leading-relaxed text-muted-foreground">{kit.description}</p>
+                    )}
+
+                    {items.length > 0 && (
+                      <div className="mt-5">
+                        <h3 className="mb-3 font-sans text-sm font-semibold tracking-normal text-gold">
+                          O que está incluído
+                        </h3>
+                        <ul className="space-y-2.5">
+                          {items.map((item: any) => (
+                            <li key={item.id} className="flex items-center gap-3 text-sm">
+                              <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded-md bg-black">
+                                {item.product?.image ? (
+                                  <img src={item.product.image} alt="" loading="lazy" className="h-full w-full object-cover" />
+                                ) : (
+                                  <Package className="h-4 w-4 text-gold/50" />
+                                )}
+                              </span>
+                              <span className="flex-1">{item.product?.name}</span>
+                              {item.quantity > 1 && (
+                                <span className="flex-shrink-0 tabular-nums text-gold">{item.quantity} un.</span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="mt-auto pt-6">
+                      <p className="mb-4 flex flex-wrap items-baseline gap-x-3 tabular-nums">
+                        <span className="font-serif text-3xl text-gold">{formatPrice(price)}</span>
+                        {kit.promotionPrice && (
+                          <span className="text-sm text-muted-foreground line-through">{formatPrice(kit.price)}</span>
+                        )}
+                      </p>
+
+                      <div className="space-y-2">
+                        {anchorProduct && (
+                          <button
+                            onClick={() => handleAddKit(kit, anchorProduct)}
+                            className={primary}
+                            data-testid={`btn-add-kit-${kit.id}`}
+                          >
+                            <ShoppingBag className="h-4 w-4" />
+                            Adicionar à Sacola
+                          </button>
+                        )}
+                        <a
+                          href={whatsappLink(`Olá! Tenho interesse no ${kit.name} por ${formatPrice(price)}`)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={anchorProduct ? secondary : primary}
+                          data-testid={`btn-whatsapp-kit-${kit.id}`}
+                        >
+                          <MessageCircle className="h-4 w-4" />
+                          {anchorProduct ? 'Consultar via WhatsApp' : 'Comprar pelo WhatsApp'}
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
 
-        {/* CTA bottom */}
-        <div className="text-center mt-16 py-12" style={{ borderTop: '1px solid rgba(201,169,110,0.1)' }}>
-          <p className="text-gray-400 mb-4">Não encontrou o kit ideal?</p>
-          <p className="text-white font-serif text-lg mb-6">Montamos kits personalizados para você.</p>
+        <div className="mt-16 border-t border-gold/15 pt-12 text-center">
+          <h2 className="mb-2 font-serif text-2xl">Não encontrou o kit ideal?</h2>
+          <p className="mb-6 text-muted-foreground">Montamos kits personalizados para você.</p>
           <a
-            href={`https://wa.me/${storeConfig.contact.phoneClean}?text=Olá! Gostaria de montar um kit personalizado.`}
+            href={whatsappLink('Olá! Gostaria de montar um kit personalizado.')}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-8 py-3 rounded-full font-medium text-sm transition-all hover:brightness-110"
-            style={{ backgroundColor: '#8b1a1a', color: 'white' }}
+            className={`${secondary} mx-auto max-w-xs`}
           >
-            <Phone className="w-4 h-4" />
+            <MessageCircle className="h-4 w-4" />
             Falar com um consultor
           </a>
         </div>
       </section>
-
-      {/* Footer */}
-      <footer className="py-10 text-center" style={{ borderTop: '1px solid rgba(201,169,110,0.1)' }}>
-        <div className="flex justify-center mb-4">
-          <img src={logoImg} alt={storeConfig.name} className="h-10 w-auto object-contain opacity-30" />
-        </div>
-        <Link href="/shop">
-          <span className="text-xs uppercase tracking-widest cursor-pointer text-gray-500 hover:text-gray-300 transition-colors">
-            Ver todos os produtos →
-          </span>
-        </Link>
-      </footer>
-    </div>
+    </StorePage>
   );
 }

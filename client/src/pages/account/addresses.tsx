@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type FormEvent } from 'react';
 import { AccountLayout } from '@/components/AccountLayout';
 import { MapPin, Plus, Trash2, Edit2, Star } from 'lucide-react';
 import { useLocation } from 'wouter';
@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/lib/AuthContext';
+import { useToast } from '@/hooks/use-toast';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { Address } from '@shared/schema';
 import {
@@ -43,6 +44,13 @@ export default function AccountAddresses() {
   const { user, isLoading: authLoading } = useAuth();
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const onError = () =>
+    toast({
+      title: 'Não foi possível salvar',
+      description: 'Verifique sua conexão e tente novamente.',
+      variant: 'destructive',
+    });
   
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [editingAddress, setEditingAddress] = useState<Address | null>(null);
@@ -59,6 +67,7 @@ export default function AccountAddresses() {
   });
 
   const createMutation = useMutation({
+    onError,
     mutationFn: async (data: AddressFormData) => {
       const res = await fetch('/api/addresses', {
         method: 'POST',
@@ -77,6 +86,7 @@ export default function AccountAddresses() {
   });
 
   const updateMutation = useMutation({
+    onError,
     mutationFn: async ({ id, data }: { id: string; data: AddressFormData }) => {
       const res = await fetch(`/api/addresses/${id}`, {
         method: 'PATCH',
@@ -95,6 +105,7 @@ export default function AccountAddresses() {
   });
 
   const deleteMutation = useMutation({
+    onError,
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/addresses/${id}`, {
         method: 'DELETE',
@@ -109,6 +120,7 @@ export default function AccountAddresses() {
   });
 
   const setDefaultMutation = useMutation({
+    onError,
     mutationFn: async (id: string) => {
       const res = await fetch(`/api/addresses/${id}/default`, {
         method: 'POST',
@@ -132,7 +144,7 @@ export default function AccountAddresses() {
     return (
       <AccountLayout>
         <div className="flex items-center justify-center py-12">
-          <div className="animate-pulse text-gray-500">Carregando...</div>
+          <div className="animate-pulse text-muted-foreground">Carregando...</div>
         </div>
       </AccountLayout>
     );
@@ -142,7 +154,8 @@ export default function AccountAddresses() {
     return null;
   }
 
-  const handleSubmit = () => {
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
     if (editingAddress) {
       updateMutation.mutate({ id: editingAddress.id, data: formData });
     } else {
@@ -176,15 +189,15 @@ export default function AccountAddresses() {
     setIsAddDialogOpen(true);
   };
 
-  const isFormValid = formData.firstName && formData.lastName && formData.address && formData.city && formData.postalCode;
+  const isSaving = createMutation.isPending || updateMutation.isPending;
 
   return (
     <AccountLayout>
-      <div className="flex justify-between items-center mb-8">
+      <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
         <h1 className="text-2xl font-serif" data-testid="text-addresses-title">Endereços de Entrega</h1>
         <Button 
           onClick={openAddDialog}
-          className="bg-black text-white hover:bg-gray-800 rounded-lg h-10 px-4"
+          className="rounded-lg h-10 px-4"
           data-testid="button-add-address"
         >
           <Plus className="w-4 h-4 mr-2" />
@@ -192,12 +205,12 @@ export default function AccountAddresses() {
         </Button>
       </div>
 
-      <Dialog open={isAddDialogOpen} onOpenChange={(open) => { if (!open) closeDialog(); else setIsAddDialogOpen(true); }}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog open={isAddDialogOpen || !!editingAddress} onOpenChange={(open) => { if (!open) closeDialog(); }}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-serif text-xl">Adicionar Novo Endereço</DialogTitle>
+            <DialogTitle className="font-serif text-xl">{editingAddress ? 'Editar Endereço' : 'Adicionar Novo Endereço'}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 pt-4">
+          <form onSubmit={handleSubmit} className="space-y-4 pt-4">
             <div>
               <Label htmlFor="add-label" className="text-sm font-medium">Rótulo</Label>
               <Input
@@ -205,7 +218,7 @@ export default function AccountAddresses() {
                 placeholder="Ex: Casa, Trabalho, Escritório"
                 value={formData.label}
                 onChange={(e) => setFormData(prev => ({ ...prev, label: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
+                className="mt-1.5 h-11 md:h-11"
                 data-testid="input-address-label"
               />
             </div>
@@ -214,9 +227,11 @@ export default function AccountAddresses() {
                 <Label htmlFor="add-firstName" className="text-sm font-medium">Nome</Label>
                 <Input
                   id="add-firstName"
+                  required
+                  autoComplete="given-name"
                   value={formData.firstName}
                   onChange={(e) => setFormData(prev => ({ ...prev, firstName: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
+                  className="mt-1.5 h-11 md:h-11"
                   data-testid="input-address-firstname"
                 />
               </div>
@@ -224,9 +239,11 @@ export default function AccountAddresses() {
                 <Label htmlFor="add-lastName" className="text-sm font-medium">Sobrenome</Label>
                 <Input
                   id="add-lastName"
+                  required
+                  autoComplete="family-name"
                   value={formData.lastName}
                   onChange={(e) => setFormData(prev => ({ ...prev, lastName: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
+                  className="mt-1.5 h-11 md:h-11"
                   data-testid="input-address-lastname"
                 />
               </div>
@@ -235,9 +252,12 @@ export default function AccountAddresses() {
               <Label htmlFor="add-address" className="text-sm font-medium">Endereço</Label>
               <Input
                 id="add-address"
+                required
+                autoComplete="address-line1"
+                placeholder="Rua, número e bairro"
                 value={formData.address}
                 onChange={(e) => setFormData(prev => ({ ...prev, address: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
+                className="mt-1.5 h-11 md:h-11"
                 data-testid="input-address-street"
               />
             </div>
@@ -245,9 +265,10 @@ export default function AccountAddresses() {
               <Label htmlFor="add-apartment" className="text-sm font-medium">Complemento (opcional)</Label>
               <Input
                 id="add-apartment"
+                autoComplete="address-line2"
                 value={formData.apartment}
                 onChange={(e) => setFormData(prev => ({ ...prev, apartment: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
+                className="mt-1.5 h-11 md:h-11"
                 data-testid="input-address-apartment"
               />
             </div>
@@ -256,9 +277,11 @@ export default function AccountAddresses() {
                 <Label htmlFor="add-city" className="text-sm font-medium">Cidade</Label>
                 <Input
                   id="add-city"
+                  required
+                  autoComplete="address-level2"
                   value={formData.city}
                   onChange={(e) => setFormData(prev => ({ ...prev, city: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
+                  className="mt-1.5 h-11 md:h-11"
                   data-testid="input-address-city"
                 />
               </div>
@@ -266,9 +289,12 @@ export default function AccountAddresses() {
                 <Label htmlFor="add-postalCode" className="text-sm font-medium">CEP</Label>
                 <Input
                   id="add-postalCode"
+                  required
+                  inputMode="numeric"
+                  autoComplete="postal-code"
                   value={formData.postalCode}
                   onChange={(e) => setFormData(prev => ({ ...prev, postalCode: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
+                  className="mt-1.5 h-11 md:h-11"
                   data-testid="input-address-postal"
                 />
               </div>
@@ -279,7 +305,7 @@ export default function AccountAddresses() {
                 id="add-country"
                 value={formData.country}
                 onChange={(e) => setFormData(prev => ({ ...prev, country: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
+                className="mt-1.5 h-11 md:h-11"
                 data-testid="input-address-country"
               />
             </div>
@@ -287,14 +313,17 @@ export default function AccountAddresses() {
               <Label htmlFor="add-phone" className="text-sm font-medium">Telefone (opcional)</Label>
               <Input
                 id="add-phone"
+                type="tel"
+                autoComplete="tel"
                 value={formData.phone}
                 onChange={(e) => setFormData(prev => ({ ...prev, phone: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
+                className="mt-1.5 h-11 md:h-11"
                 data-testid="input-address-phone"
               />
             </div>
             <div className="flex gap-3 pt-4">
               <Button
+                type="button"
                 variant="outline"
                 onClick={closeDialog}
                 className="flex-1 rounded-lg h-11"
@@ -303,142 +332,30 @@ export default function AccountAddresses() {
                 Cancelar
               </Button>
               <Button
-                onClick={handleSubmit}
-                disabled={createMutation.isPending || !isFormValid}
-                className="flex-1 bg-black text-white hover:bg-gray-800 rounded-lg h-11"
+                type="submit"
+                disabled={isSaving}
+                className="flex-1 rounded-lg h-11"
                 data-testid="button-save-address"
               >
-                {createMutation.isPending ? 'Salvando...' : 'Salvar Endereço'}
+                {isSaving ? 'Salvando...' : 'Salvar Endereço'}
               </Button>
             </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={!!editingAddress} onOpenChange={(open) => { if (!open) closeDialog(); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="font-serif text-xl">Editar Endereço</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 pt-4">
-            <div>
-              <Label htmlFor="edit-label" className="text-sm font-medium">Rótulo</Label>
-              <Input
-                id="edit-label"
-                placeholder="Ex: Casa, Trabalho, Escritório"
-                value={formData.label}
-                onChange={(e) => setFormData(prev => ({ ...prev, label: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="edit-firstName" className="text-sm font-medium">Nome</Label>
-                <Input
-                  id="edit-firstName"
-                  value={formData.firstName}
-                  onChange={(e) => setFormData(prev => ({ ...prev, firstName: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
-                />
-              </div>
-              <div>
-                <Label htmlFor="edit-lastName" className="text-sm font-medium">Sobrenome</Label>
-                <Input
-                  id="edit-lastName"
-                  value={formData.lastName}
-                  onChange={(e) => setFormData(prev => ({ ...prev, lastName: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
-                />
-              </div>
-            </div>
-            <div>
-              <Label htmlFor="edit-address" className="text-sm font-medium">Endereço</Label>
-              <Input
-                id="edit-address"
-                value={formData.address}
-                onChange={(e) => setFormData(prev => ({ ...prev, address: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
-              />
-            </div>
-            <div>
-              <Label htmlFor="edit-apartment" className="text-sm font-medium">Complemento (opcional)</Label>
-              <Input
-                id="edit-apartment"
-                value={formData.apartment}
-                onChange={(e) => setFormData(prev => ({ ...prev, apartment: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="edit-city" className="text-sm font-medium">Cidade</Label>
-                <Input
-                  id="edit-city"
-                  value={formData.city}
-                  onChange={(e) => setFormData(prev => ({ ...prev, city: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
-                />
-              </div>
-              <div>
-                <Label htmlFor="edit-postalCode" className="text-sm font-medium">CEP</Label>
-                <Input
-                  id="edit-postalCode"
-                  value={formData.postalCode}
-                  onChange={(e) => setFormData(prev => ({ ...prev, postalCode: e.target.value }))}
-                  className="mt-1.5 rounded-lg border-gray-300 h-11"
-                />
-              </div>
-            </div>
-            <div>
-              <Label htmlFor="edit-country" className="text-sm font-medium">País</Label>
-              <Input
-                id="edit-country"
-                value={formData.country}
-                onChange={(e) => setFormData(prev => ({ ...prev, country: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
-              />
-            </div>
-            <div>
-              <Label htmlFor="edit-phone" className="text-sm font-medium">Telefone (opcional)</Label>
-              <Input
-                id="edit-phone"
-                value={formData.phone}
-                onChange={(e) => setFormData(prev => ({ ...prev, phone: e.target.value }))}
-                className="mt-1.5 rounded-lg border-gray-300 h-11"
-              />
-            </div>
-            <div className="flex gap-3 pt-4">
-              <Button
-                variant="outline"
-                onClick={closeDialog}
-                className="flex-1 rounded-lg h-11"
-              >
-                Cancelar
-              </Button>
-              <Button
-                onClick={handleSubmit}
-                disabled={updateMutation.isPending || !isFormValid}
-                className="flex-1 bg-black text-white hover:bg-gray-800 rounded-lg h-11"
-              >
-                {updateMutation.isPending ? 'Salvando...' : 'Salvar Endereço'}
-              </Button>
-            </div>
-          </div>
+          </form>
         </DialogContent>
       </Dialog>
 
       {isLoading ? (
-        <div className="py-12 text-center text-gray-500">Carregando endereços...</div>
+        <div className="py-12 text-center text-muted-foreground">Carregando endereços...</div>
       ) : addresses.length === 0 ? (
-        <div className="bg-white border border-gray-100 rounded-lg shadow-sm p-12 text-center">
-          <div className="p-4 bg-gray-50 rounded-full w-16 h-16 mx-auto mb-4 flex items-center justify-center">
-            <MapPin className="w-8 h-8 text-gray-400" />
+        <div className="bg-card border border-border rounded-lg px-6 py-12 text-center">
+          <div className="p-4 bg-muted rounded-full w-16 h-16 mx-auto mb-4 flex items-center justify-center">
+            <MapPin className="w-8 h-8 text-muted-foreground" />
           </div>
           <h2 className="text-lg font-serif mb-2">Nenhum endereço cadastrado</h2>
-          <p className="text-gray-500 mb-6">Adicione um endereço de entrega para agilizar suas compras</p>
+          <p className="text-muted-foreground mb-6">Adicione um endereço de entrega para agilizar suas compras</p>
           <Button 
             onClick={openAddDialog}
-            className="bg-black text-white hover:bg-gray-800 rounded-lg h-10 px-6"
+            className="rounded-lg h-10 px-6"
             data-testid="button-add-first-address"
           >
             <Plus className="w-4 h-4 mr-2" />
@@ -450,41 +367,41 @@ export default function AccountAddresses() {
           {addresses.map((address) => (
             <div 
               key={address.id} 
-              className={`bg-white border rounded-lg shadow-sm p-6 ${address.isDefault ? 'border-black' : 'border-gray-100'}`}
+              className={`bg-card border rounded-lg p-6 ${address.isDefault ? 'border-primary' : 'border-border'}`}
               data-testid={`address-card-${address.id}`}
             >
-              <div className="flex justify-between items-start">
+              <div className="flex flex-col gap-4 sm:flex-row sm:justify-between sm:items-start">
                 <div className="flex-1">
-                  <div className="flex items-center gap-2 mb-2">
+                  <div className="flex flex-wrap items-center gap-2 mb-2">
                     <h3 className="font-medium">{address.firstName} {address.lastName}</h3>
                     {address.isDefault && (
-                      <span className="text-xs bg-black text-white px-2 py-0.5 rounded flex items-center gap-1">
+                      <span className="text-xs bg-primary text-primary-foreground px-2 py-0.5 rounded flex items-center gap-1">
                         <Star className="w-3 h-3" />
                         Padrão
                       </span>
                     )}
-                    <span className="text-xs text-gray-500 bg-gray-100 px-2 py-0.5 rounded">{address.label}</span>
+                    <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded">{address.label}</span>
                   </div>
-                  <p className="text-gray-600 text-sm">
+                  <p className="text-muted-foreground text-sm">
                     {address.address}
                     {address.apartment && `, ${address.apartment}`}
                   </p>
-                  <p className="text-gray-600 text-sm">
+                  <p className="text-muted-foreground text-sm">
                     {address.city}, {address.postalCode}
                   </p>
-                  <p className="text-gray-600 text-sm">{address.country}</p>
+                  <p className="text-muted-foreground text-sm">{address.country}</p>
                   {address.phone && (
-                    <p className="text-gray-500 text-sm mt-1">{address.phone}</p>
+                    <p className="text-muted-foreground text-sm mt-1">{address.phone}</p>
                   )}
                 </div>
                 <div className="flex gap-2">
                   {!address.isDefault && (
                     <Button
                       variant="ghost"
-                      size="sm"
+                      size="default"
                       onClick={() => setDefaultMutation.mutate(address.id)}
                       disabled={setDefaultMutation.isPending}
-                      className="text-xs text-gray-500 hover:text-black"
+                      className="text-xs text-muted-foreground hover:text-foreground"
                       data-testid={`button-set-default-${address.id}`}
                     >
                       <Star className="w-4 h-4 mr-1" />
@@ -493,19 +410,21 @@ export default function AccountAddresses() {
                   )}
                   <Button
                     variant="ghost"
-                    size="sm"
+                    size="default"
                     onClick={() => openEditDialog(address)}
-                    className="text-gray-500 hover:text-black"
+                    aria-label={`Editar endereço ${address.label}`}
+                    className="text-muted-foreground hover:text-foreground"
                     data-testid={`button-edit-${address.id}`}
                   >
                     <Edit2 className="w-4 h-4" />
                   </Button>
                   <Button
                     variant="ghost"
-                    size="sm"
-                    onClick={() => deleteMutation.mutate(address.id)}
+                    size="default"
+                    onClick={() => window.confirm(`Excluir o endereço "${address.label}"?`) && deleteMutation.mutate(address.id)}
+                    aria-label={`Excluir endereço ${address.label}`}
                     disabled={deleteMutation.isPending}
-                    className="text-gray-500 hover:text-red-600"
+                    className="text-muted-foreground hover:text-red-400"
                     data-testid={`button-delete-${address.id}`}
                   >
                     <Trash2 className="w-4 h-4" />

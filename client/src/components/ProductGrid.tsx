@@ -1,29 +1,25 @@
-import { useState, useEffect, useRef } from 'react';
-import { useLocation, Link } from 'wouter';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'wouter';
 import { useStore } from '@/lib/StoreContext';
 import { ProductCard } from './ProductCard';
-import { motion } from 'framer-motion';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface ProductGridProps {
   initialCollectionId?: string;
   groupId?: string;
-  isDark?: boolean;
 }
 
-const GOLD = '#c9a96e';
+const tab =
+  'flex min-h-11 flex-shrink-0 items-center whitespace-nowrap border-b-2 text-sm transition-colors';
+const arrow =
+  'absolute top-1/2 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-gold/30 bg-black text-gold transition-colors hover:bg-gold hover:text-black md:flex';
 
-export function ProductGrid({ initialCollectionId, groupId, isDark = false }: ProductGridProps) {
-  const { products, collections, groups } = useStore();
-  const [activeFilter, setActiveFilter] = useState<string>(initialCollectionId || 'all');
-  const [, navigate] = useLocation();
+export function ProductGrid({ initialCollectionId, groupId }: ProductGridProps) {
+  const { products, collections, groups, isLoadingProducts } = useStore();
+  const activeFilter = initialCollectionId || 'all';
   const navRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-
-  useEffect(() => {
-    setActiveFilter(initialCollectionId || 'all');
-  }, [initialCollectionId]);
 
   // Collections to show in nav: if groupId set, only that group's; otherwise all
   const navCollections = groupId
@@ -32,21 +28,29 @@ export function ProductGrid({ initialCollectionId, groupId, isDark = false }: Pr
 
   const parentGroup = groupId ? groups.find(g => g.id === groupId) : null;
 
+  // Two groups may own a collection with the same title ("Utensílios"), so the
+  // full list says which group each repeated one belongs to.
+  const tabLabel = (collection: (typeof collections)[number]) => {
+    const title = collection.title.trim();
+    const repeated = navCollections.filter(c => c.title.trim() === title).length > 1;
+    const group = repeated ? groups.find(g => g.id === collection.groupId) : null;
+    return group ? `${title} (${group.name})` : title;
+  };
+
   const filteredProducts = activeFilter === 'all'
     ? products
     : products.filter(p => p.collectionId === activeFilter);
 
-  // Scroll shadow detection
-  const checkScroll = () => {
-    const el = navRef.current;
-    if (!el) return;
-    setCanScrollLeft(el.scrollLeft > 8);
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
-  };
-
   useEffect(() => {
     const el = navRef.current;
     if (!el) return;
+    const checkScroll = () => {
+      setCanScrollLeft(el.scrollLeft > 8);
+      setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
+    };
+    // Brings the chosen tab into view without moving the page itself
+    const active = el.querySelector<HTMLElement>('[aria-current="page"]');
+    if (active) el.scrollLeft = active.offsetLeft - el.clientWidth / 2 + active.offsetWidth / 2;
     checkScroll();
     el.addEventListener('scroll', checkScroll, { passive: true });
     window.addEventListener('resize', checkScroll);
@@ -54,142 +58,79 @@ export function ProductGrid({ initialCollectionId, groupId, isDark = false }: Pr
       el.removeEventListener('scroll', checkScroll);
       window.removeEventListener('resize', checkScroll);
     };
-  }, [navCollections.length]);
+  }, [navCollections.length, activeFilter]);
 
   const scrollNav = (dir: 'left' | 'right') => {
     navRef.current?.scrollBy({ left: dir === 'left' ? -220 : 220, behavior: 'smooth' });
   };
 
-  const activeColor = isDark ? 'white' : '#000000';
-  const inactiveColor = isDark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.35)';
-  const borderActive = isDark ? 'rgba(255,255,255,0.9)' : '#000000';
+  const tabState = (active: boolean) =>
+    active ? 'border-gold text-gold font-medium' : 'border-transparent text-muted-foreground hover:text-foreground';
 
   return (
-    <div className="container mx-auto px-6 py-16">
-      {/* Group context label */}
-      {parentGroup && (
-        <div className="mb-4 flex items-center gap-2">
-          <Link href="/shop">
-            <span
-              className="text-xs uppercase tracking-widest cursor-pointer hover:opacity-100 transition-opacity"
-              style={{ color: isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.4)' }}
-            >
-              Todos
-            </span>
-          </Link>
-          <span style={{ color: isDark ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.25)' }}>/</span>
-          <span
-            className="text-xs uppercase tracking-widest font-medium"
-            style={{ color: GOLD }}
-          >
-            {parentGroup.name}
-          </span>
-        </div>
-      )}
-
-      {/* Scrollable filter nav */}
-      <div className="relative mb-12">
-        {/* Left fade + arrow */}
+    <div className="container mx-auto px-4 pb-20 pt-6 md:px-6 md:pt-10">
+      <nav aria-label="Filtrar por categoria" className="relative mb-8 border-b border-border md:mb-12">
         {canScrollLeft && (
           <>
-            <div
-              className="absolute left-0 top-0 bottom-0 w-12 z-10 pointer-events-none"
-              style={{
-                background: isDark
-                  ? 'linear-gradient(to right, #000 0%, transparent 100%)'
-                  : 'linear-gradient(to right, #fff 0%, transparent 100%)',
-              }}
-            />
-            <button
-              onClick={() => scrollNav('left')}
-              className="absolute left-0 top-1/2 -translate-y-1/2 z-20 flex items-center justify-center w-7 h-7 rounded-full transition-all"
-              style={{
-                backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)',
-                color: isDark ? 'rgba(255,255,255,0.7)' : 'rgba(0,0,0,0.6)',
-              }}
-              aria-label="Rolar esquerda"
-            >
-              <ChevronLeft className="w-4 h-4" />
+            <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-background to-transparent md:w-20" />
+            <button onClick={() => scrollNav('left')} className={`${arrow} left-0`} aria-label="Categorias anteriores">
+              <ChevronLeft className="h-4 w-4" />
             </button>
           </>
         )}
-
-        {/* Right fade + arrow */}
         {canScrollRight && (
           <>
-            <div
-              className="absolute right-0 top-0 bottom-0 w-12 z-10 pointer-events-none"
-              style={{
-                background: isDark
-                  ? 'linear-gradient(to left, #000 0%, transparent 100%)'
-                  : 'linear-gradient(to left, #fff 0%, transparent 100%)',
-              }}
-            />
-            <button
-              onClick={() => scrollNav('right')}
-              className="absolute right-0 top-1/2 -translate-y-1/2 z-20 flex items-center justify-center w-7 h-7 rounded-full transition-all"
-              style={{
-                backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)',
-                color: isDark ? 'rgba(255,255,255,0.7)' : 'rgba(0,0,0,0.6)',
-              }}
-              aria-label="Rolar direita"
-            >
-              <ChevronRight className="w-4 h-4" />
+            <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-12 bg-gradient-to-l from-background to-transparent md:w-20" />
+            <button onClick={() => scrollNav('right')} className={`${arrow} right-0`} aria-label="Próximas categorias">
+              <ChevronRight className="h-4 w-4" />
             </button>
           </>
         )}
 
-        {/* Scrollable row */}
-        <div
-          ref={navRef}
-          className="flex gap-8 overflow-x-auto scrollbar-hide px-1"
-          style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-        >
-          {/* "Todos" tab */}
-          <Link href="/shop">
-            <button
-              className="flex-shrink-0 text-sm uppercase tracking-widest pb-2 border-b-2 transition-all whitespace-nowrap"
-              style={{
-                borderColor: activeFilter === 'all' ? borderActive : 'transparent',
-                color: activeFilter === 'all' ? activeColor : inactiveColor,
-              }}
-              data-testid="filter-all"
-            >
-              Todos
-            </button>
+        <div ref={navRef} className="scrollbar-hide relative -mb-px flex gap-6 overflow-x-auto md:gap-8">
+          <Link
+            href="/shop"
+            className={`${tab} ${tabState(activeFilter === 'all')}`}
+            aria-current={activeFilter === 'all' ? 'page' : undefined}
+            data-testid="filter-all"
+          >
+            {parentGroup ? 'Toda a loja' : 'Todos'}
           </Link>
-
           {navCollections.map(col => (
-            <Link key={col.id} href={`/collection/${col.id}`}>
-              <button
-                className="flex-shrink-0 text-sm uppercase tracking-widest pb-2 border-b-2 transition-all whitespace-nowrap"
-                style={{
-                  borderColor: activeFilter === col.id ? GOLD : 'transparent',
-                  color: activeFilter === col.id ? GOLD : inactiveColor,
-                }}
-                data-testid={`filter-${col.id}`}
-              >
-                {col.title}
-              </button>
+            <Link
+              key={col.id}
+              href={`/collection/${col.id}`}
+              className={`${tab} ${tabState(activeFilter === col.id)}`}
+              aria-current={activeFilter === col.id ? 'page' : undefined}
+              data-testid={`filter-${col.id}`}
+            >
+              {tabLabel(col)}
             </Link>
           ))}
         </div>
-      </div>
+      </nav>
 
-      {/* Product grid */}
-      <motion.div
-        layout
-        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-8 gap-y-16"
-      >
-        {filteredProducts.map(product => (
-          <ProductCard key={product.id} product={product} isDark={isDark} />
-        ))}
-      </motion.div>
-
-      {filteredProducts.length === 0 && (
-        <div className={`text-center py-20 font-serif text-xl ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
-          Nenhum produto encontrado nesta coleção.
+      {isLoadingProducts ? (
+        <div className="grid grid-cols-2 gap-x-4 gap-y-8 md:grid-cols-3 md:gap-x-8 md:gap-y-14 xl:grid-cols-4" role="status" aria-label="Carregando produtos">
+          {Array.from({ length: 8 }, (_, i) => (
+            <div key={i} className="aspect-[3/4] animate-pulse rounded-lg bg-card" />
+          ))}
         </div>
+      ) : filteredProducts.length === 0 ? (
+        <div className="py-20 text-center">
+          <p className="mb-4 font-serif text-xl">Nenhum produto nesta categoria por enquanto.</p>
+          <Link href="/shop" className="text-sm text-gold underline underline-offset-4">
+            Ver toda a loja
+          </Link>
+        </div>
+      ) : (
+        <ul className="grid grid-cols-2 gap-x-4 gap-y-8 md:grid-cols-3 md:gap-x-8 md:gap-y-14 xl:grid-cols-4">
+          {filteredProducts.map((product, i) => (
+            <li key={product.id}>
+              <ProductCard product={product} priority={i < 4} />
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

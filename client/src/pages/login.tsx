@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import { Link } from 'wouter';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { AuthPage, Field } from '@/components/AuthPage';
 import { useAuth } from '@/lib/AuthContext';
 import { useToast } from '@/hooks/use-toast';
-import { storeConfig } from '@/config/store';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -18,15 +17,11 @@ export default function LoginPage() {
     setIsLoading(true);
     try {
       await login(email, password);
-      toast({
-        title: "Sucesso",
-        description: "Login realizado com sucesso",
-      });
     } catch (error: any) {
       toast({
-        title: "Erro",
-        description: error.message || "Falha ao fazer login",
-        variant: "destructive",
+        title: 'Não foi possível entrar',
+        description: error.message || 'Tente novamente em instantes.',
+        variant: 'destructive',
       });
     } finally {
       setIsLoading(false);
@@ -34,58 +29,56 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-white px-6">
-      <div className="w-full max-w-md">
-        <div className="text-center mb-12">
-            <Link href="/">
-                <span className="text-3xl font-serif font-bold cursor-pointer hover:opacity-80 transition-opacity">{storeConfig.shortName}</span>
+    <AuthPage title="Entre na sua conta">
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <Field
+          id="login-email"
+          label="E-mail"
+          type="email"
+          autoComplete="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          data-testid="input-email-login"
+        />
+        <div>
+          <Field
+            id="login-password"
+            label="Senha"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            data-testid="input-password-login"
+          />
+          <div className="text-right">
+            <Link
+              href="/esqueci-senha"
+              className="inline-block py-3 text-sm text-muted-foreground transition-colors hover:text-gold"
+              data-testid="link-forgot-password"
+            >
+              Esqueci minha senha
             </Link>
-            <h1 className="text-lg mt-6 font-light text-gray-600">Entre na sua conta</h1>
+          </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-5">
-            <div className="space-y-2">
-                <Input 
-                    type="email" 
-                    placeholder="E-mail" 
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                    className="h-12 px-4 rounded-lg border border-gray-300 focus:border-black focus:ring-1 focus:ring-black transition-all bg-white"
-                    data-testid="input-email-login"
-                />
-            </div>
-            <div className="space-y-2">
-                <Input 
-                    type="password" 
-                    placeholder="Senha" 
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                    className="h-12 px-4 rounded-lg border border-gray-300 focus:border-black focus:ring-1 focus:ring-black transition-all bg-white"
-                    data-testid="input-password-login"
-                />
-                <div className="text-right">
-                    <Link href="/esqueci-senha">
-                        <span className="text-sm text-gray-500 hover:text-black cursor-pointer" data-testid="link-forgot-password">Esqueci minha senha</span>
-                    </Link>
-                </div>
-            </div>
-            
-            <Button 
-                type="submit"
-                data-testid="button-login"
-                disabled={isLoading}
-                className="w-full h-12 bg-black text-white hover:bg-gray-900 rounded-lg uppercase tracking-widest font-medium transition-colors disabled:opacity-70"
-            >
-                {isLoading ? 'Entrando...' : 'Entrar'}
-            </Button>
+        <Button
+          type="submit"
+          data-testid="button-login"
+          disabled={isLoading}
+          className="h-12 w-full font-semibold"
+        >
+          {isLoading ? 'Entrando...' : 'Entrar'}
+        </Button>
 
-            <div className="text-center text-sm text-gray-600 pt-2">
-                Não tem uma conta? <Link href="/register"><span className="font-medium text-black hover:underline cursor-pointer">Cadastre-se aqui</span></Link>
-            </div>
-        </form>
-      </div>
-    </div>
+        <p className="text-center text-sm text-muted-foreground">
+          Não tem uma conta?{' '}
+          <Link href="/register" className="inline-block py-2 font-medium text-gold underline-offset-4 hover:underline">
+            Cadastre-se aqui
+          </Link>
+        </p>
+      </form>
+    </AuthPage>
   );
 }

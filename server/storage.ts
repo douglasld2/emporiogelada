@@ -90,7 +90,7 @@ export interface IStorage {
   getPaymentByExternalReference(externalReference: string): Promise<Payment | undefined>;
   updatePayment(id: string, data: Partial<InsertPayment>): Promise<Payment | undefined>;
   getAllPayments(filters?: { status?: string; startDate?: Date; endDate?: Date; limit?: number; offset?: number }): Promise<Payment[]>;
-  getUserPayments(payerEmail: string): Promise<Payment[]>;
+  getUserPayments(userId: string, verifiedEmail?: string): Promise<Payment[]>;
   getPaymentStats(): Promise<{ total: number; approved: number; pending: number; rejected: number; totalAmount: number; approvedAmount: number }>;
   getAllOrders(): Promise<Order[]>;
   getOrderWithItems(orderId: string): Promise<{ order: Order; items: OrderItem[] } | undefined>;
@@ -134,7 +134,8 @@ export interface IStorage {
   getStoreSetting(key: string): Promise<string | undefined>;
   setStoreSetting(key: string, value: string, description?: string): Promise<void>;
   getAllStoreSettings(): Promise<{ key: string; value: string; description: string | null }[]>;
-  markPasswordResetTokenUsed(id: string): Promise<void>;
+  markPasswordResetTokensUsed(userId: string): Promise<void>;
+  deleteUserSessions(userId: string): Promise<void>;
   updateUserPassword(userId: string, hashedPassword: string): Promise<User | undefined>;
   
   getAdminUsers(): Promise<User[]>;
@@ -470,7 +471,7 @@ export class DatabaseStorage implements IStorage {
     // Find guest orders by email and assign userId
     await db.update(orders)
       .set({ userId })
-      .where(and(eq(orders.shippingEmail, email), isNull(orders.userId)));
+      .where(and(sql`lower(${orders.shippingEmail}) = lower(${email})`, isNull(orders.userId)));
   }
 
   async getOrder(id: string): Promise<Order | undefined> {
@@ -684,8 +685,14 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getUserPayments(payerEmail: string): Promise<Payment[]> {
-    return await db.select().from(payments).where(eq(payments.payerEmail, payerEmail)).orderBy(desc(payments.createdAt));
+  async getUserPayments(userId: string, verifiedEmail?: string): Promise<Payment[]> {
+    const ownership = verifiedEmail
+      ? or(
+          eq(payments.userId, userId),
+          sql`lower(${payments.payerEmail}) = lower(${verifiedEmail})`,
+        )
+      : eq(payments.userId, userId);
+    return await db.select().from(payments).where(ownership).orderBy(desc(payments.createdAt));
   }
 
   async getPaymentStats(): Promise<{ total: number; approved: number; pending: number; rejected: number; totalAmount: number; approvedAmount: number }> {
@@ -977,10 +984,18 @@ export class DatabaseStorage implements IStorage {
     return resetToken || undefined;
   }
 
-  async markPasswordResetTokenUsed(id: string): Promise<void> {
+  async markPasswordResetTokensUsed(userId: string): Promise<void> {
     await db.update(passwordResetTokens)
       .set({ usedAt: new Date() })
-      .where(eq(passwordResetTokens.id, id));
+      .where(and(eq(passwordResetTokens.userId, userId), isNull(passwordResetTokens.usedAt)));
+  }
+
+  // The "session" table belongs to connect-pg-simple and only exists in
+  // production, so its absence is not an error.
+  async deleteUserSessions(userId: string): Promise<void> {
+    const { rows } = await db.execute(sql`SELECT to_regclass('public.session') AS name`);
+    if (!rows[0]?.name) return;
+    await db.execute(sql`DELETE FROM "session" WHERE sess->'passport'->>'user' = ${userId}`);
   }
 
   async updateUserPassword(userId: string, hashedPassword: string): Promise<User | undefined> {

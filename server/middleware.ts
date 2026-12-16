@@ -106,6 +106,47 @@ export const registerRateLimiter = createRateLimiter(
   "Muitas tentativas de cadastro. Tente novamente em 1 hora.",
 );
 
+// Verification and reset links
+export const tokenRateLimiter = createRateLimiter(
+  20,
+  15 * 60 * 1000,
+  "Muitas tentativas. Tente novamente em 15 minutos.",
+);
+
+export const resendVerificationRateLimiter = createRateLimiter(
+  5,
+  60 * 60 * 1000,
+  "Muitos pedidos de verificação. Tente novamente em 1 hora.",
+);
+
+// The checkout limits are generous: many phones share one address on mobile
+// networks, and a customer may try several ZIP codes.
+export const shippingRateLimiter = createRateLimiter(
+  120,
+  10 * 60 * 1000,
+  "Muitos cálculos de frete. Aguarde alguns minutos.",
+);
+
+export const preferenceRateLimiter = createRateLimiter(
+  60,
+  10 * 60 * 1000,
+  "Muitas tentativas de pagamento. Aguarde alguns minutos.",
+);
+
+export const paymentVerifyRateLimiter = createRateLimiter(
+  60,
+  10 * 60 * 1000,
+  "Muitas consultas de pagamento. Aguarde alguns minutos.",
+);
+
+export const webhookRateLimiter = createRateLimiter(300, 60 * 1000);
+
+export const supportRateLimiter = createRateLimiter(
+  20,
+  60 * 60 * 1000,
+  "Muitas mensagens enviadas. Tente novamente em 1 hora.",
+);
+
 export const couponValidateRateLimiter = createRateLimiter(
   30,           // 30 validations
   60 * 60 * 1000, // per hour

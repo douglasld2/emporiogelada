@@ -83,7 +83,7 @@ function getStepIndex(status: string) {
 function StatusStepper({ status }: { status: string }) {
   if (status === 'cancelled') {
     return (
-      <div className="flex items-center gap-2 text-sm text-red-500 bg-red-50 rounded-lg px-4 py-2">
+      <div className="flex items-center gap-2 text-sm text-red-400 bg-red-500/10 rounded-lg px-4 py-2">
         <Circle className="w-4 h-4" />
         Pedido cancelado
       </div>
@@ -91,31 +91,31 @@ function StatusStepper({ status }: { status: string }) {
   }
   const current = getStepIndex(status);
   return (
-    <div className="flex items-center gap-0">
+    <div className="flex max-w-md items-start">
       {STATUS_STEPS.map((step, i) => {
         const done = i <= current;
         const active = i === current;
         return (
-          <div key={step.key} className="flex items-center">
-            <div className="flex flex-col items-center">
+          <div key={step.key} className="flex flex-1 items-start last:flex-none">
+            <div className="flex w-[4.75rem] shrink-0 flex-col items-center">
               <div className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
                 done
                   ? active
-                    ? 'bg-[#c9a96e] text-black'
-                    : 'bg-[#c9a96e]/30 text-[#c9a96e]'
-                  : 'bg-gray-100 text-gray-300'
+                    ? 'bg-gold text-black'
+                    : 'bg-gold/30 text-gold'
+                  : 'bg-muted text-muted-foreground/60'
               }`}>
                 <step.icon className="w-3.5 h-3.5" />
               </div>
-              <span className={`text-[10px] mt-1 text-center leading-tight max-w-[56px] ${
-                done ? (active ? 'text-[#c9a96e] font-semibold' : 'text-gray-500') : 'text-gray-300'
+              <span className={`text-xs mt-1 text-center leading-tight ${
+                done ? (active ? 'text-gold font-semibold' : 'text-muted-foreground') : 'text-muted-foreground'
               }`}>
                 {step.label}
               </span>
             </div>
             {i < STATUS_STEPS.length - 1 && (
-              <div className={`h-0.5 w-8 mb-4 transition-colors ${
-                i < current ? 'bg-[#c9a96e]/40' : 'bg-gray-100'
+              <div className={`-mx-4 mt-3.5 h-0.5 min-w-0 flex-1 transition-colors ${
+                i < current ? 'bg-gold/40' : 'bg-muted'
               }`} />
             )}
           </div>
@@ -144,7 +144,7 @@ function TrackingPanel({ orderId }: { orderId: string }) {
       <Button
         variant="outline"
         size="sm"
-        className="w-full border-[#c9a96e] text-[#c9a96e] hover:bg-[#c9a96e]/10"
+        className="w-full border-gold text-gold hover:bg-gold/10"
         onClick={() => setEnabled(true)}
         data-testid="button-load-tracking"
       >
@@ -157,8 +157,8 @@ function TrackingPanel({ orderId }: { orderId: string }) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-4">
-        <Loader2 className="w-5 h-5 animate-spin text-[#c9a96e]" />
-        <span className="ml-2 text-sm text-gray-500">Buscando rastreio...</span>
+        <Loader2 className="w-5 h-5 animate-spin text-gold" />
+        <span className="ml-2 text-sm text-muted-foreground">Buscando rastreio...</span>
       </div>
     );
   }
@@ -168,36 +168,36 @@ function TrackingPanel({ orderId }: { orderId: string }) {
   return (
     <div className="space-y-3">
       {/* Carrier + code */}
-      <div className="flex items-center justify-between bg-gray-50 rounded-lg px-4 py-3">
+      <div className="flex items-center justify-between bg-muted rounded-lg px-4 py-3">
         <div>
-          <p className="text-xs text-gray-400 uppercase tracking-widest mb-0.5">{data.carrier}</p>
+          <p className="text-xs text-muted-foreground mb-0.5">{data.carrier}</p>
           {data.trackingCode ? (
-            <p className="font-mono text-sm font-medium text-gray-800">{data.trackingCode}</p>
+            <p className="font-mono text-sm font-medium text-foreground">{data.trackingCode}</p>
           ) : (
-            <p className="text-sm text-gray-400 italic">Código ainda não disponível</p>
+            <p className="text-sm text-muted-foreground italic">Código ainda não disponível</p>
           )}
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={() => refetch()}
-            className="p-1.5 rounded-md hover:bg-gray-200 text-gray-400 hover:text-gray-600 transition-colors"
-            title="Atualizar"
+            className="flex h-11 w-11 items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+            aria-label="Atualizar rastreio"
             data-testid="button-refresh-tracking"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
           {data.trackingUrl && (
-            <a
+            <Button asChild size="sm" className="h-8 text-xs">
+              <a
               href={data.trackingUrl}
               target="_blank"
               rel="noopener noreferrer"
               data-testid="link-tracking-external"
             >
-              <Button size="sm" className="bg-black text-white hover:bg-gray-800 h-8 text-xs">
                 <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
                 Ver no site
-              </Button>
-            </a>
+              </a>
+            </Button>
           )}
         </div>
       </div>
@@ -205,26 +205,26 @@ function TrackingPanel({ orderId }: { orderId: string }) {
       {/* Timeline of events */}
       {data.events.length > 0 ? (
         <div className="space-y-1">
-          <p className="text-xs uppercase tracking-widest text-gray-400 mb-2">Histórico</p>
+          <p className="text-xs text-muted-foreground mb-2">Histórico</p>
           <div className="relative">
-            <div className="absolute left-3 top-0 bottom-0 w-px bg-gray-100" />
+            <div className="absolute left-3 top-0 bottom-0 w-px bg-muted" />
             {data.events.map((ev, i) => (
               <div key={i} className="relative flex gap-4 pb-4 last:pb-0">
                 <div className={`relative z-10 w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                  i === 0 ? 'bg-[#c9a96e] text-black' : 'bg-gray-100 text-gray-400'
+                  i === 0 ? 'bg-gold text-black' : 'bg-muted text-muted-foreground'
                 }`}>
                   <Truck className="w-3 h-3" />
                 </div>
                 <div className="flex-1 pb-1">
-                  <p className={`text-sm ${i === 0 ? 'font-semibold text-gray-900' : 'text-gray-600'}`}>
+                  <p className={`text-sm ${i === 0 ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>
                     {ev.description || ev.status}
                   </p>
                   <div className="flex items-center gap-2 mt-0.5">
                     {ev.date && (
-                      <span className="text-xs text-gray-400">{ev.date}</span>
+                      <span className="text-xs text-muted-foreground">{ev.date}</span>
                     )}
                     {ev.location && (
-                      <span className="text-xs text-gray-400 flex items-center gap-0.5">
+                      <span className="text-xs text-muted-foreground flex items-center gap-0.5">
                         <MapPin className="w-3 h-3" />
                         {ev.location}
                       </span>
@@ -236,7 +236,7 @@ function TrackingPanel({ orderId }: { orderId: string }) {
           </div>
         </div>
       ) : data.trackingCode ? (
-        <p className="text-xs text-gray-400 text-center py-2">
+        <p className="text-xs text-muted-foreground text-center py-2">
           Nenhum evento registrado ainda. O rastreio pode demorar até 24h para aparecer.
         </p>
       ) : null}
@@ -297,7 +297,7 @@ export default function AccountOrders() {
     return (
       <AccountLayout>
         <div className="flex items-center justify-center py-12">
-          <div className="animate-pulse text-gray-500">Carregando...</div>
+          <div className="animate-pulse text-muted-foreground">Carregando...</div>
         </div>
       </AccountLayout>
     );
@@ -310,12 +310,12 @@ export default function AccountOrders() {
 
   const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
-      case 'delivered':  return 'bg-green-50 text-green-600';
-      case 'shipped':    return 'bg-orange-50 text-orange-600';
-      case 'processing': return 'bg-blue-50 text-blue-600';
-      case 'pending':    return 'bg-yellow-50 text-yellow-600';
-      case 'cancelled':  return 'bg-red-50 text-red-600';
-      default:           return 'bg-gray-50 text-gray-600';
+      case 'delivered':  return 'bg-green-500/10 text-green-400';
+      case 'shipped':    return 'bg-orange-500/10 text-orange-400';
+      case 'processing': return 'bg-blue-500/10 text-blue-400';
+      case 'pending':    return 'bg-yellow-500/10 text-yellow-400';
+      case 'cancelled':  return 'bg-red-500/10 text-red-400';
+      default:           return 'bg-muted text-muted-foreground';
     }
   };
 
@@ -347,30 +347,30 @@ export default function AccountOrders() {
 
       {pendingPayments.length > 0 && (
         <div className="mb-8 space-y-4">
-          <h2 className="text-lg font-serif text-yellow-700 flex items-center gap-2">
+          <h2 className="text-lg font-serif text-yellow-400 flex items-center gap-2">
             <AlertCircle className="w-5 h-5" />
             Pagamentos Pendentes
           </h2>
           {pendingPayments.map(payment => (
-            <div key={payment.id} className="bg-yellow-50 border border-yellow-200 rounded-lg p-6" data-testid={`card-pending-payment-${payment.id}`}>
+            <div key={payment.id} className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg p-6" data-testid={`card-pending-payment-${payment.id}`}>
               <div className="flex flex-col md:flex-row justify-between md:items-center gap-4">
                 <div>
-                  <p className="font-medium text-yellow-900">Pagamento Pendente - {formatCurrency(payment.amount)}</p>
-                  <p className="text-sm text-yellow-700 mt-1">
+                  <p className="font-medium text-yellow-400">Pagamento Pendente - {formatCurrency(payment.amount)}</p>
+                  <p className="text-sm text-yellow-400 mt-1">
                     Criado em {format(new Date(payment.createdAt), "dd 'de' MMMM 'de' yyyy", { locale: ptBR })}
                   </p>
                   {payment.pendingOrderData && (
-                    <p className="text-xs text-yellow-600 mt-2">Aguardando confirmação do pagamento para criar o pedido</p>
+                    <p className="text-xs text-yellow-400 mt-2">Aguardando confirmação do pagamento para criar o pedido</p>
                   )}
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="inline-flex items-center px-3 py-1 text-xs font-medium rounded-full bg-yellow-100 text-yellow-800">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center px-3 py-1 text-xs font-medium rounded-full bg-yellow-500/15 text-yellow-400">
                     Aguardando Confirmação
                   </span>
                   <Button
                     onClick={() => handleRetryPayment(payment.id)}
                     disabled={retryingPayment === payment.id}
-                    className="bg-green-600 hover:bg-green-700 text-white"
+                    className="font-semibold"
                     data-testid={`button-retry-payment-${payment.id}`}
                   >
                     {retryingPayment === payment.id ? (
@@ -387,22 +387,22 @@ export default function AccountOrders() {
       )}
 
       {ordersLoading ? (
-        <div className="py-12 text-center text-gray-500">Carregando pedidos...</div>
+        <div className="py-12 text-center text-muted-foreground">Carregando pedidos...</div>
       ) : orders.length > 0 ? (
         <div className="space-y-6">
           {orders.map(order => (
-            <div key={order.id} className="bg-white border border-gray-100 rounded-lg shadow-sm p-6 transition-all hover:shadow-md" data-testid={`card-order-${order.id}`}>
+            <div key={order.id} className="bg-card border border-border rounded-lg p-5 md:p-6" data-testid={`card-order-${order.id}`}>
               {/* Header */}
-              <div className="flex flex-col md:flex-row justify-between md:items-center gap-4 mb-5 pb-4 border-b border-gray-50">
+              <div className="flex flex-col md:flex-row justify-between md:items-center gap-4 mb-5 pb-4 border-b border-border">
                 <div className="flex items-center gap-4">
-                  <div className="p-3 bg-gray-50 rounded-full">
-                    <Package className="w-5 h-5 text-gray-600" />
+                  <div className="p-3 bg-muted rounded-full">
+                    <Package className="w-5 h-5 text-muted-foreground" />
                   </div>
                   <div>
                     <p className="font-medium text-lg" data-testid={`text-order-id-${order.id}`}>
                       Pedido #{order.orderNumber || order.id.slice(0, 8).toUpperCase()}
                     </p>
-                    <p className="text-xs text-gray-500">
+                    <p className="text-xs text-muted-foreground">
                       {order.createdAt ? format(new Date(order.createdAt), "dd 'de' MMMM 'de' yyyy", { locale: ptBR }) : 'N/A'}
                     </p>
                   </div>
@@ -424,49 +424,49 @@ export default function AccountOrders() {
 
               {/* Address + actions */}
               <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
-                <div className="text-sm text-gray-700">
-                  <p className="text-xs uppercase tracking-widest text-gray-400 mb-1">Enviar para</p>
+                <div className="text-sm text-foreground">
+                  <p className="text-xs text-muted-foreground mb-1">Enviar para</p>
                   <p className="font-medium">{order.shippingName}</p>
-                  <p className="text-gray-500">{order.shippingAddress} — {order.shippingCity}</p>
+                  <p className="text-muted-foreground">{order.shippingAddress} — {order.shippingCity}</p>
                 </div>
                 <div className="flex gap-2 w-full md:w-auto flex-wrap">
                   <Button
                     variant="outline"
                     onClick={() => setSelectedOrderId(order.id)}
-                    className="flex-1 md:flex-none border-gray-200 rounded-lg uppercase tracking-widest text-xs h-10"
+                    className="flex-1 md:flex-none rounded-lg h-11"
                     data-testid={`button-view-order-${order.id}`}
                   >
                     <Eye className="w-4 h-4 mr-2" />
                     Ver Detalhes
                   </Button>
-                  <Link href={`/account/support?order=${order.orderNumber || order.id.slice(0, 8)}`}>
-                    <Button variant="outline" className="flex-1 md:flex-none border-gray-200 rounded-lg uppercase tracking-widest text-xs h-10" data-testid={`button-order-help-${order.id}`}>
+                  <Button asChild variant="outline" className="flex-1 md:flex-none rounded-lg h-11" data-testid={`button-order-help-${order.id}`}>
+                    <Link href={`/account/support?order=${order.orderNumber || order.id.slice(0, 8)}`}>
                       Precisa de Ajuda?
-                    </Button>
-                  </Link>
+                    </Link>
+                  </Button>
                 </div>
               </div>
             </div>
           ))}
         </div>
       ) : pendingPayments.length === 0 ? (
-        <div className="bg-white border border-gray-100 rounded-lg shadow-sm p-12 text-center">
-          <div className="p-4 bg-gray-50 rounded-full w-16 h-16 mx-auto mb-4 flex items-center justify-center">
-            <ShoppingBag className="w-8 h-8 text-gray-400" />
+        <div className="bg-card border border-border rounded-lg px-6 py-12 text-center">
+          <div className="p-4 bg-muted rounded-full w-16 h-16 mx-auto mb-4 flex items-center justify-center">
+            <ShoppingBag className="w-8 h-8 text-muted-foreground" />
           </div>
           <h3 className="font-serif text-lg mb-2">Nenhum pedido ainda</h3>
-          <p className="text-gray-500 mb-6">Quando você fizer um pedido, ele aparecerá aqui</p>
-          <Link href="/shop">
-            <Button className="bg-black text-white hover:bg-gray-800 rounded-lg uppercase tracking-widest text-xs h-10" data-testid="button-start-shopping">
+          <p className="text-muted-foreground mb-6">Quando você fizer um pedido, ele aparecerá aqui</p>
+          <Button asChild className="rounded-lg h-11" data-testid="button-start-shopping">
+            <Link href="/shop">
               Começar a Comprar
-            </Button>
-          </Link>
+            </Link>
+          </Button>
         </div>
       ) : null}
 
       {/* Order Details Dialog */}
       <Dialog open={!!selectedOrderId} onOpenChange={(open) => !open && setSelectedOrderId(null)}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-lg max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-serif text-xl">
               Pedido #{detailOrder?.orderNumber || detailOrder?.id.slice(0, 8).toUpperCase() || '...'}
@@ -475,14 +475,14 @@ export default function AccountOrders() {
 
           {detailsLoading ? (
             <div className="py-8 text-center">
-              <Loader2 className="w-6 h-6 animate-spin mx-auto text-gray-400" />
-              <p className="text-sm text-gray-500 mt-2">Carregando...</p>
+              <Loader2 className="w-6 h-6 animate-spin mx-auto text-muted-foreground" />
+              <p className="text-sm text-muted-foreground mt-2">Carregando...</p>
             </div>
           ) : detailsError ? (
             <div className="py-8 text-center">
-              <AlertCircle className="w-8 h-8 mx-auto text-red-500 mb-3" />
-              <p className="font-medium text-gray-900">Não foi possível carregar o pedido</p>
-              <p className="text-sm text-gray-500 mt-1 mb-4">
+              <AlertCircle className="w-8 h-8 mx-auto text-red-400 mb-3" />
+              <p className="font-medium text-foreground">Não foi possível carregar o pedido</p>
+              <p className="text-sm text-muted-foreground mt-1 mb-4">
                 Atualize os detalhes ou tente novamente em instantes.
               </p>
               <Button
@@ -497,11 +497,11 @@ export default function AccountOrders() {
           ) : detailOrder ? (
             <div className="space-y-6">
               {/* Status + date */}
-              <div className="flex items-center gap-3 pb-4 border-b border-gray-100">
+              <div className="flex items-center gap-3 pb-4 border-b border-border">
                 <span className={`px-3 py-1 text-xs font-medium rounded-full ${getStatusColor(detailOrder.status)}`}>
                   {translateStatus(detailOrder.status)}
                 </span>
-                <span className="text-sm text-gray-500">
+                <span className="text-sm text-muted-foreground">
                   <Calendar className="w-4 h-4 inline mr-1" />
                   {detailOrder.createdAt ? format(new Date(detailOrder.createdAt), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR }) : 'N/A'}
                 </span>
@@ -515,7 +515,7 @@ export default function AccountOrders() {
               {/* Tracking panel — always visible for shipped/delivered or if has tracking code */}
               {(detailOrder.status === 'shipped' || detailOrder.status === 'delivered' || detailOrder.trackingCode) && (
                 <div>
-                  <h4 className="text-sm font-medium uppercase tracking-widest text-gray-500 mb-3 flex items-center gap-2">
+                  <h4 className="font-sans text-sm font-semibold tracking-normal mb-3 flex items-center gap-2">
                     <Truck className="w-4 h-4" />
                     Rastreamento
                   </h4>
@@ -525,15 +525,15 @@ export default function AccountOrders() {
 
               {/* Products */}
               <div>
-                <h4 className="text-sm font-medium uppercase tracking-widest text-gray-500 mb-3">Produtos</h4>
+                <h4 className="font-sans text-sm font-semibold tracking-normal mb-3">Produtos</h4>
                 <div className="space-y-3">
                   {detailItems.map((item) => (
-                    <div key={item.id} className="flex justify-between items-center py-2 border-b border-gray-50" data-testid={`order-item-${item.id}`}>
+                    <div key={item.id} className="flex justify-between items-center py-2 border-b border-border" data-testid={`order-item-${item.id}`}>
                       <div>
                         <p className="font-medium text-sm">{item.productName}</p>
-                        <p className="text-xs text-gray-500">
+                        <p className="text-xs text-muted-foreground">
                           Qtd: {item.quantity}
-                          {item.selectedSize && ` • Tamanho: ${item.selectedSize}`}
+                          {item.selectedSize && ` • Variação: ${item.selectedSize}`}
                         </p>
                       </div>
                       <p className="font-medium text-sm">{formatCurrency(parseFloat(item.price) * item.quantity)}</p>
@@ -543,46 +543,46 @@ export default function AccountOrders() {
               </div>
 
               {/* Financial summary */}
-              <div className="bg-gray-50 rounded-lg p-4 space-y-2">
+              <div className="bg-muted rounded-lg p-4 space-y-2">
                 <div className="flex justify-between text-sm">
-                  <span className="text-gray-500">Subtotal</span>
+                  <span className="text-muted-foreground">Subtotal</span>
                   <span>{formatCurrency(itemsSubtotal)}</span>
                 </div>
                 {detailOrder.couponDiscountAmount && parseFloat(detailOrder.couponDiscountAmount) > 0 && (
-                  <div className="flex justify-between text-sm text-green-600">
+                  <div className="flex justify-between text-sm text-green-400">
                     <span>Cupom {detailOrder.couponCode && `(${detailOrder.couponCode})`}</span>
                     <span>-{formatCurrency(detailOrder.couponDiscountAmount)}</span>
                   </div>
                 )}
                 {detailOrder.cashbackDiscountAmount && parseFloat(detailOrder.cashbackDiscountAmount) > 0 && (
-                  <div className="flex justify-between text-sm text-green-600">
+                  <div className="flex justify-between text-sm text-green-400">
                     <span>Cashback utilizado</span>
                     <span>-{formatCurrency(detailOrder.cashbackDiscountAmount)}</span>
                   </div>
                 )}
                 {detailOrder.referralDiscountAmount && parseFloat(detailOrder.referralDiscountAmount) > 0 && (
-                  <div className="flex justify-between text-sm text-green-600">
+                  <div className="flex justify-between text-sm text-green-400">
                     <span>Desconto de indicação</span>
                     <span>-{formatCurrency(detailOrder.referralDiscountAmount)}</span>
                   </div>
                 )}
                 {detailOrder.referredDiscountAmount && parseFloat(detailOrder.referredDiscountAmount) > 0 && (
-                  <div className="flex justify-between text-sm text-green-600">
+                  <div className="flex justify-between text-sm text-green-400">
                     <span>Desconto boas-vindas</span>
                     <span>-{formatCurrency(detailOrder.referredDiscountAmount)}</span>
                   </div>
                 )}
                 {!detailOrder.couponDiscountAmount && !detailOrder.cashbackDiscountAmount && !detailOrder.referralDiscountAmount && !detailOrder.referredDiscountAmount && detailOrder.discountAmount && parseFloat(detailOrder.discountAmount) > 0 && (
-                  <div className="flex justify-between text-sm text-green-600">
+                  <div className="flex justify-between text-sm text-green-400">
                     <span>Desconto {detailOrder.couponCode && `(${detailOrder.couponCode})`}</span>
                     <span>-{formatCurrency(detailOrder.discountAmount)}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-sm">
-                  <span className="text-gray-500">Frete ({detailOrder.shippingMethod?.replace(/\[me:\d+\]/g, '').trim() || 'Padrão'})</span>
+                  <span className="text-muted-foreground">Frete ({detailOrder.shippingMethod?.replace(/\[me:\d+\]/g, '').trim() || 'Padrão'})</span>
                   <span>{parseFloat(detailOrder.shippingCost || '0') > 0 ? formatCurrency(detailOrder.shippingCost || '0') : 'Grátis'}</span>
                 </div>
-                <div className="flex justify-between font-medium text-base pt-2 border-t border-gray-200">
+                <div className="flex justify-between font-medium text-base pt-2 border-t border-border">
                   <span>Total</span>
                   <span>{formatCurrency(detailOrder.totalAmount)}</span>
                 </div>
@@ -590,24 +590,24 @@ export default function AccountOrders() {
 
               {/* Delivery address */}
               <div>
-                <h4 className="text-sm font-medium uppercase tracking-widest text-gray-500 mb-3 flex items-center gap-2">
+                <h4 className="font-sans text-sm font-semibold tracking-normal mb-3 flex items-center gap-2">
                   <MapPin className="w-4 h-4" />
                   Endereço de Entrega
                 </h4>
-                <div className="text-sm text-gray-700 bg-gray-50 rounded-lg p-4">
+                <div className="text-sm text-foreground bg-muted rounded-lg p-4">
                   <p className="font-medium">{detailOrder.shippingName}</p>
                   <p>{detailOrder.shippingAddress}</p>
                   <p>{detailOrder.shippingCity}, {detailOrder.shippingZip}</p>
-                  {detailOrder.shippingPhone && <p className="mt-2 text-gray-500">{detailOrder.shippingPhone}</p>}
+                  {detailOrder.shippingPhone && <p className="mt-2 text-muted-foreground">{detailOrder.shippingPhone}</p>}
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-gray-100">
-                <Link href={`/account/support?order=${detailOrder.orderNumber || detailOrder.id.slice(0, 8)}`}>
-                  <Button variant="outline" className="w-full" onClick={() => setSelectedOrderId(null)} data-testid="button-order-help-modal">
+              <div className="pt-4 border-t border-border">
+                <Button asChild variant="outline" className="w-full" onClick={() => setSelectedOrderId(null)} data-testid="button-order-help-modal">
+                  <Link href={`/account/support?order=${detailOrder.orderNumber || detailOrder.id.slice(0, 8)}`}>
                     Precisa de Ajuda com Este Pedido?
-                  </Button>
-                </Link>
+                  </Link>
+                </Button>
               </div>
             </div>
           ) : null}

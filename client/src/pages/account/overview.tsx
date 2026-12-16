@@ -25,11 +25,11 @@ interface WalletData {
 }
 
 const TX_ICONS: Record<string, ReactElement> = {
-  earned: <ArrowDownLeft className="w-3.5 h-3.5 text-green-600" />,
-  spent: <ArrowUpRight className="w-3.5 h-3.5 text-red-500" />,
-  reversed: <Undo2 className="w-3.5 h-3.5 text-orange-500" />,
-  adjusted: <Clock className="w-3.5 h-3.5 text-blue-500" />,
-  expired: <Clock className="w-3.5 h-3.5 text-gray-400" />,
+  earned: <ArrowDownLeft className="w-3.5 h-3.5 text-green-400" />,
+  spent: <ArrowUpRight className="w-3.5 h-3.5 text-red-400" />,
+  reversed: <Undo2 className="w-3.5 h-3.5 text-orange-400" />,
+  adjusted: <Clock className="w-3.5 h-3.5 text-blue-400" />,
+  expired: <Clock className="w-3.5 h-3.5 text-muted-foreground" />,
 };
 
 export default function AccountOverview() {
@@ -54,7 +54,7 @@ export default function AccountOverview() {
     return (
       <AccountLayout>
         <div className="flex items-center justify-center py-12">
-          <div className="animate-pulse text-gray-500">Carregando...</div>
+          <div className="animate-pulse text-muted-foreground">Carregando...</div>
         </div>
       </AccountLayout>
     );
@@ -70,11 +70,11 @@ export default function AccountOverview() {
 
   const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
-      case 'delivered': return 'bg-green-50 text-green-600';
+      case 'delivered': return 'bg-green-500/10 text-green-400';
       case 'shipped':
-      case 'processing': return 'bg-orange-50 text-orange-600';
-      case 'pending': return 'bg-blue-50 text-blue-600';
-      default: return 'bg-gray-50 text-gray-600';
+      case 'processing': return 'bg-orange-500/10 text-orange-400';
+      case 'pending': return 'bg-blue-500/10 text-blue-400';
+      default: return 'bg-muted text-muted-foreground';
     }
   };
 
@@ -82,8 +82,8 @@ export default function AccountOverview() {
     switch (status?.toLowerCase()) {
       case 'delivered': return 'Entregue';
       case 'shipped': return 'Enviado';
-      case 'processing': return 'Processando';
-      case 'pending': return 'Pendente';
+      case 'processing': return 'Em preparo';
+      case 'pending': return 'Confirmado';
       case 'cancelled': return 'Cancelado';
       default: return status;
     }
@@ -121,71 +121,67 @@ export default function AccountOverview() {
       <h1 className="text-2xl font-serif mb-8" data-testid="text-welcome">Bem-vindo(a), {user.name?.split(' ')[0] || 'Cliente'}</h1>
 
       {/* Stats */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-        <div className="bg-white p-6 border border-gray-100 rounded-lg shadow-sm" data-testid="stat-total-orders">
+      <div className="grid grid-cols-3 gap-3 md:gap-6 mb-6 md:mb-8">
+        <div className="bg-card p-4 md:p-6 border border-border rounded-lg" data-testid="stat-total-orders">
           <div className="flex justify-between items-start mb-4">
-            <div className="p-3 bg-blue-50 text-blue-600 rounded-full"><Package className="w-5 h-5" /></div>
+            <div className="hidden sm:block text-gold"><Package className="w-5 h-5" /></div>
             <span className="text-2xl font-serif">{isLoading ? '-' : (stats?.total || 0)}</span>
           </div>
-          <p className="text-sm text-gray-500 uppercase tracking-wide">Total de Pedidos</p>
+          <p className="text-sm text-muted-foreground">Total de Pedidos</p>
         </div>
-        <div className="bg-white p-6 border border-gray-100 rounded-lg shadow-sm" data-testid="stat-in-transit">
+        <div className="bg-card p-4 md:p-6 border border-border rounded-lg" data-testid="stat-in-transit">
           <div className="flex justify-between items-start mb-4">
-            <div className="p-3 bg-orange-50 text-orange-600 rounded-full"><Truck className="w-5 h-5" /></div>
+            <div className="hidden sm:block text-gold"><Truck className="w-5 h-5" /></div>
             <span className="text-2xl font-serif">{isLoading ? '-' : (stats?.shipped || 0)}</span>
           </div>
-          <p className="text-sm text-gray-500 uppercase tracking-wide">Em Trânsito</p>
+          <p className="text-sm text-muted-foreground">Em Andamento</p>
         </div>
-        <div className="bg-white p-6 border border-gray-100 rounded-lg shadow-sm" data-testid="stat-delivered">
+        <div className="bg-card p-4 md:p-6 border border-border rounded-lg" data-testid="stat-delivered">
           <div className="flex justify-between items-start mb-4">
-            <div className="p-3 bg-green-50 text-green-600 rounded-full"><CheckCircle className="w-5 h-5" /></div>
+            <div className="hidden sm:block text-gold"><CheckCircle className="w-5 h-5" /></div>
             <span className="text-2xl font-serif">{isLoading ? '-' : (stats?.delivered || 0)}</span>
           </div>
-          <p className="text-sm text-gray-500 uppercase tracking-wide">Entregues</p>
+          <p className="text-sm text-muted-foreground">Entregues</p>
         </div>
       </div>
 
       {/* Cashback Wallet */}
-      <div className="bg-gradient-to-br from-black to-gray-900 rounded-xl p-6 mb-8 text-white relative overflow-hidden" data-testid="section-cashback-wallet">
-        <div className="absolute right-4 top-4 opacity-10">
-          <Wallet className="w-24 h-24" />
-        </div>
+      <div className="bg-card border border-gold/30 rounded-xl p-6 mb-8" data-testid="section-cashback-wallet">
         <div className="flex items-start justify-between mb-4">
           <div>
-            <p className="text-xs uppercase tracking-widest mb-1" style={{ color: '#c9a96e' }}>Carteira de Cashback</p>
+            <p className="text-sm mb-1 text-gold">Carteira de Cashback</p>
             <p className="text-3xl font-serif" data-testid="text-cashback-balance">
               R$ {(wallet?.balance ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </p>
-            <p className="text-xs text-gray-400 mt-1">
+            <p className="text-xs text-muted-foreground mt-1">
               {hasBalance ? 'Disponível para uso no próximo pedido' : 'Faça compras para acumular cashback'}
             </p>
           </div>
-          <div className="p-3 rounded-full" style={{ backgroundColor: 'rgba(201,169,110,0.15)' }}>
-            <Wallet className="w-6 h-6" style={{ color: '#c9a96e' }} />
+          <div className="p-3 rounded-full bg-gold/10 text-gold">
+            <Wallet className="w-6 h-6" />
           </div>
         </div>
 
         {sortedTransactions.length > 0 && (
           <div className="border-t border-white/10 pt-4 mt-4 space-y-2">
             <div className="flex items-center justify-between mb-2">
-              <p className="text-xs uppercase tracking-widest text-gray-400">Últimas movimentações</p>
+              <p className="text-xs text-muted-foreground">Últimas movimentações</p>
               {sortedTransactions.length > 3 && (
                 <button
                   onClick={() => setShowCashbackHistory(true)}
-                  className="flex items-center gap-1 text-xs hover:opacity-80 transition-opacity"
-                  style={{ color: '#c9a96e' }}
+                  className="flex min-h-11 items-center gap-1 text-sm text-gold hover:underline"
                   data-testid="button-cashback-history"
                 >
                   <History className="w-3 h-3" />
-                  Ver histórico completo ({sortedTransactions.length})
+                  Ver tudo ({sortedTransactions.length})
                 </button>
               )}
             </div>
             {sortedTransactions.slice(0, 3).map(tx => (
               <div key={tx.id} className="flex items-center justify-between text-sm">
-                <div className="flex items-center gap-2">
-                  <div className="p-1 rounded-full bg-white/10">{TX_ICONS[tx.type]}</div>
-                  <span className="text-gray-300 text-xs truncate max-w-[220px]">{tx.description || tx.type}</span>
+                <div className="flex min-w-0 items-center gap-2">
+                  <div className="shrink-0 p-1 rounded-full bg-white/10">{TX_ICONS[tx.type]}</div>
+                  <span className="min-w-0 truncate text-muted-foreground text-xs">{tx.description || tx.type}</span>
                 </div>
                 <span
                   className="text-xs font-medium ml-2 shrink-0"
@@ -204,9 +200,8 @@ export default function AccountOverview() {
             {sortedTransactions.length <= 3 && sortedTransactions.length > 0 && (
               <button
                 onClick={() => setShowCashbackHistory(true)}
-                className="flex items-center gap-1 text-xs mt-2 hover:opacity-80 transition-opacity"
-                style={{ color: '#c9a96e' }}
-                data-testid="button-cashback-history-all"
+                className="flex min-h-11 items-center gap-1 text-sm text-gold hover:underline"
+                  data-testid="button-cashback-history-all"
               >
                 <History className="w-3 h-3" />
                 Ver histórico completo
@@ -219,26 +214,26 @@ export default function AccountOverview() {
       {/* Cashback Full History Dialog */}
       <Dialog open={showCashbackHistory} onOpenChange={setShowCashbackHistory}>
         <DialogContent className="max-w-lg w-full p-0 overflow-hidden" data-testid="dialog-cashback-history">
-          <DialogHeader className="px-6 pt-6 pb-4 border-b border-gray-100">
+          <DialogHeader className="px-6 pt-6 pb-4 border-b border-border">
             <DialogTitle className="font-serif text-xl flex items-center gap-2">
-              <Wallet className="w-5 h-5" style={{ color: '#c9a96e' }} />
+              <Wallet className="w-5 h-5 text-gold" />
               Histórico de Cashback
             </DialogTitle>
-            <DialogDescription className="text-sm text-gray-500 mt-1">
-              Saldo atual: <span className="font-semibold text-black">R$ {(wallet?.balance ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+            <DialogDescription className="text-sm text-muted-foreground mt-1">
+              Saldo atual: <span className="font-semibold text-foreground">R$ {(wallet?.balance ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
             </DialogDescription>
           </DialogHeader>
           <div className="overflow-y-auto max-h-[60vh] px-6 py-4 space-y-3" data-testid="list-cashback-transactions">
             {sortedTransactions.length > 0 ? (
               sortedTransactions.map(tx => (
-                <div key={tx.id} className="flex items-start justify-between py-3 border-b border-gray-50 last:border-0">
+                <div key={tx.id} className="flex items-start justify-between py-3 border-b border-border last:border-0">
                   <div className="flex items-start gap-3 min-w-0">
-                    <div className="p-1.5 rounded-full bg-gray-100 shrink-0 mt-0.5">
+                    <div className="p-1.5 rounded-full bg-muted shrink-0 mt-0.5">
                       {TX_ICONS[tx.type]}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm text-gray-800 leading-snug">{tx.description || tx.type}</p>
-                      <p className="text-xs text-gray-400 mt-0.5">
+                      <p className="text-sm text-foreground leading-snug">{tx.description || tx.type}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">
                         {tx.createdAt ? format(new Date(tx.createdAt), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR }) : ''}
                       </p>
                     </div>
@@ -247,9 +242,9 @@ export default function AccountOverview() {
                     className="text-sm font-semibold ml-4 shrink-0"
                     style={{
                       color: tx.type === 'earned'
-                        ? '#16a34a'
+                        ? '#4ade80'
                         : (tx.type === 'spent' || tx.type === 'reversed')
-                          ? '#dc2626'
+                          ? '#f87171'
                           : '#c9a96e'
                     }}
                   >
@@ -258,30 +253,30 @@ export default function AccountOverview() {
                 </div>
               ))
             ) : (
-              <p className="text-center text-gray-400 py-8">Nenhuma movimentação encontrada.</p>
+              <p className="text-center text-muted-foreground py-8">Nenhuma movimentação encontrada.</p>
             )}
           </div>
         </DialogContent>
       </Dialog>
 
       {/* Recent Order */}
-      <div className="bg-white border border-gray-100 rounded-lg shadow-sm p-8">
-        <div className="flex justify-between items-center mb-6">
+      <div className="bg-card border border-border rounded-lg p-5 md:p-8">
+        <div className="flex flex-wrap justify-between items-center gap-x-4 mb-4">
           <h2 className="text-xl font-serif">Pedido Recente</h2>
-          <Link href="/account/orders">
-            <span className="text-sm underline cursor-pointer text-gray-500 hover:text-black" data-testid="link-view-all-orders">Ver todos os pedidos</span>
+          <Link href="/account/orders" className="py-2 text-sm text-gold underline-offset-4 hover:underline" data-testid="link-view-all-orders">
+            Ver todos os pedidos
           </Link>
         </div>
 
         {isLoading ? (
-          <div className="py-8 text-center text-gray-500">Carregando pedidos...</div>
+          <div className="py-8 text-center text-muted-foreground">Carregando pedidos...</div>
         ) : recentOrder ? (
           <>
-            <div className="border-b border-gray-100 pb-6 mb-6">
+            <div className="border-b border-border pb-6 mb-6">
               <div className="flex justify-between items-start mb-4">
                 <div>
                   <p className="font-medium" data-testid="text-order-id">Pedido #{recentOrder.orderNumber || recentOrder.id.slice(0, 8).toUpperCase()}</p>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-muted-foreground">
                     Realizado em {recentOrder.createdAt ? format(new Date(recentOrder.createdAt), 'dd/MM/yyyy', { locale: ptBR }) : 'N/A'}
                   </p>
                 </div>
@@ -290,38 +285,38 @@ export default function AccountOverview() {
                 </span>
               </div>
               <div className="flex items-center gap-4">
-                <div className="p-3 bg-gray-50 rounded-full"><ShoppingBag className="w-5 h-5 text-gray-600" /></div>
+                <div className="p-3 bg-muted rounded-full"><ShoppingBag className="w-5 h-5 text-muted-foreground" /></div>
                 <div>
                   <p className="font-medium text-lg">R$ {parseFloat(recentOrder.totalAmount).toFixed(2).replace('.', ',')}</p>
-                  <p className="text-xs text-gray-500">Envio para {recentOrder.shippingCity}</p>
+                  <p className="text-xs text-muted-foreground">Envio para {recentOrder.shippingCity}</p>
                 </div>
               </div>
             </div>
 
-            <div className="flex gap-4">
-              <Link href="/account/orders">
-                <Button className="flex-1 bg-black text-white hover:bg-gray-800 rounded-lg uppercase tracking-widest text-xs h-10" data-testid="button-view-order">
+            <div className="flex flex-wrap gap-3">
+              <Button asChild className="flex-1 rounded-lg h-11" data-testid="button-view-order">
+                <Link href="/account/orders">
                   Ver Pedido
-                </Button>
-              </Link>
-              <Link href="/account/support">
-                <Button variant="outline" className="flex-1 border-gray-200 rounded-lg uppercase tracking-widest text-xs h-10" data-testid="button-get-help">
+                </Link>
+              </Button>
+              <Button asChild variant="outline" className="flex-1 border-border rounded-lg h-11" data-testid="button-get-help">
+                <Link href="/account/support">
                   Precisa de Ajuda?
-                </Button>
-              </Link>
+                </Link>
+              </Button>
             </div>
           </>
         ) : (
           <div className="py-12 text-center">
-            <div className="p-4 bg-gray-50 rounded-full w-16 h-16 mx-auto mb-4 flex items-center justify-center">
-              <ShoppingBag className="w-8 h-8 text-gray-400" />
+            <div className="p-4 bg-muted rounded-full w-16 h-16 mx-auto mb-4 flex items-center justify-center">
+              <ShoppingBag className="w-8 h-8 text-muted-foreground" />
             </div>
-            <p className="text-gray-500 mb-4">Você ainda não fez nenhum pedido</p>
-            <Link href="/shop">
-              <Button className="bg-black text-white hover:bg-gray-800 rounded-lg uppercase tracking-widest text-xs h-10" data-testid="button-start-shopping">
+            <p className="text-muted-foreground mb-4">Você ainda não fez nenhum pedido</p>
+            <Button asChild className="rounded-lg h-11" data-testid="button-start-shopping">
+              <Link href="/shop">
                 Começar a Comprar
-              </Button>
-            </Link>
+              </Link>
+            </Button>
           </div>
         )}
       </div>

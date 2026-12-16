@@ -12,6 +12,16 @@ function requireAuthMiddleware(req: Request, res: Response, next: NextFunction) 
   next();
 }
 
+// SVG and HTML are left out on purpose: served from the store's own domain they
+// could run scripts in a visitor's session.
+const IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+]);
+
 export function registerObjectStorageRoutes(app: Express): void {
   const objectStorageService = new ObjectStorageService();
 
@@ -22,6 +32,12 @@ export function registerObjectStorageRoutes(app: Express): void {
       if (!name) {
         return res.status(400).json({
           error: "Missing required field: name",
+        });
+      }
+
+      if (!IMAGE_TYPES.has(contentType)) {
+        return res.status(400).json({
+          error: "Envie uma imagem JPG, PNG, WebP, GIF ou AVIF",
         });
       }
 

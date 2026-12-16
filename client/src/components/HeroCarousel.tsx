@@ -1,16 +1,16 @@
 import { useState, useEffect, useCallback } from 'react';
 import useEmblaCarousel from 'embla-carousel-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Collection } from '@/lib/data';
 import { Link } from 'wouter';
-import { ArrowRight, Zap, RotateCcw } from 'lucide-react';
+import { ArrowRight, Pause, Play, Zap, RotateCcw } from 'lucide-react';
 import { useStore } from '@/lib/StoreContext';
 
 interface HeroCarouselProps {
   collections: Collection[];
 }
 
-const GOLD = '#c9a96e';
+const HERO_HEIGHT = 'h-[88svh] min-h-[32rem] md:h-svh';
 
 function promoLabel(promo: any): string {
   if (!promo) return '';
@@ -27,9 +27,12 @@ function getCollectionPromo(activePromotions: any[], collection: Collection): an
 }
 
 export function HeroCarousel({ collections }: HeroCarouselProps) {
-  const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true, duration: 60 });
+  const reducedMotion = useReducedMotion();
+  const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true, duration: reducedMotion ? 0 : 60 });
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
   const { activePromotions } = useStore();
+  const autoplay = !isPaused && !reducedMotion && collections.length > 1;
 
   const onSelect = useCallback(() => {
     if (!emblaApi) return;
@@ -39,155 +42,128 @@ export function HeroCarousel({ collections }: HeroCarouselProps) {
   useEffect(() => {
     if (!emblaApi) return;
     emblaApi.on('select', onSelect);
-    const interval = setInterval(() => emblaApi.scrollNext(), 6000);
-    return () => clearInterval(interval);
+    return () => {
+      emblaApi.off('select', onSelect);
+    };
   }, [emblaApi, onSelect]);
 
+  // Counts again from the last change, so a slide chosen by hand stays its full time.
+  useEffect(() => {
+    if (!emblaApi || !autoplay) return;
+    const timer = setTimeout(() => emblaApi.scrollNext(), 6000);
+    return () => clearTimeout(timer);
+  }, [emblaApi, autoplay, currentIndex]);
+
   if (!collections || collections.length === 0) {
-    return (
-      <div className="h-screen w-full bg-black flex items-center justify-center">
-        <div className="text-white text-xl">Carregando...</div>
-      </div>
-    );
+    return <div className={`${HERO_HEIGHT} w-full bg-black`} role="status" aria-label="Carregando" />;
   }
 
-  const current = collections[currentIndex];
+  const current = collections[currentIndex] ?? collections[0];
   const currentPromo = getCollectionPromo(activePromotions, current);
   const currentCashbackPct: number | null = (current as any).cashbackPct ?? null;
 
   return (
-    <div className="relative h-screen w-full overflow-hidden bg-black">
-      {/* Slides */}
+    <section
+      className={`relative ${HERO_HEIGHT} w-full overflow-hidden bg-black`}
+      aria-roledescription="carrossel"
+      aria-label="Coleções em destaque"
+    >
       <div className="absolute inset-0" ref={emblaRef}>
         <div className="flex h-full">
-          {collections.map((col) => (
-            <div className="relative flex-[0_0_100%] h-full min-w-0" key={col.id}>
+          {collections.map((col, idx) => (
+            <div className="relative h-full min-w-0 flex-[0_0_100%]" key={col.id}>
               <img
                 src={col.image}
-                alt={col.title}
-                className="absolute inset-0 w-full h-full object-cover opacity-80"
+                alt=""
+                loading={idx === 0 ? 'eager' : 'lazy'}
+                className="absolute inset-0 h-full w-full object-cover opacity-80"
               />
             </div>
           ))}
         </div>
       </div>
 
-      {/* Gradient: strong at bottom-left, subtle at top */}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-black/20 pointer-events-none" />
-      <div className="absolute inset-0 bg-gradient-to-r from-black/50 via-transparent to-transparent pointer-events-none" />
+      {/* Keeps the text readable over any photo */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/45 via-35% to-black/20" />
+      <div className="pointer-events-none absolute inset-0 hidden bg-gradient-to-r from-black/50 via-transparent to-transparent md:block" />
 
-      {/* Bottom-left content */}
-      <div className="absolute bottom-0 left-0 right-0 pb-14 px-8 md:px-16 flex items-end justify-between">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-6 px-6 pb-20 md:flex-row md:items-end md:justify-between md:px-16 md:pb-24">
         <AnimatePresence mode="wait">
           <motion.div
-            key={currentIndex}
+            key={current.id}
             initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
             className="max-w-lg"
           >
-            {/* Badges row */}
-            <div className="flex flex-wrap items-center gap-2 mb-3">
-              {/* Promo badge */}
-              {currentPromo && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.85 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: 0.25 }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold uppercase tracking-widest"
-                  style={{
-                    backgroundColor: 'rgba(139,26,26,0.85)',
-                    color: '#ffbbbb',
-                    border: '1px solid rgba(139,26,26,0.7)',
-                    backdropFilter: 'blur(8px)',
-                  }}
-                >
-                  <Zap className="w-3 h-3" />
-                  {promoLabel(currentPromo)}
-                </motion.div>
-              )}
+            {(currentPromo || !!currentCashbackPct) && (
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                {currentPromo && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-wine px-3 py-1.5 text-xs font-semibold text-white">
+                    <Zap className="h-3 w-3" />
+                    {promoLabel(currentPromo)}
+                  </span>
+                )}
+                {!!currentCashbackPct && currentCashbackPct > 0 && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-gold px-3 py-1.5 text-xs font-semibold text-black">
+                    <RotateCcw className="h-3 w-3" />
+                    {currentCashbackPct}% cashback
+                  </span>
+                )}
+              </div>
+            )}
 
-              {/* Cashback badge */}
-              {currentCashbackPct && currentCashbackPct > 0 && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.85 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: 0.35 }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold uppercase tracking-widest"
-                  style={{
-                    backgroundColor: 'rgba(201,169,110,0.15)',
-                    color: '#c9a96e',
-                    border: '1px solid rgba(201,169,110,0.55)',
-                    backdropFilter: 'blur(8px)',
-                  }}
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  {currentCashbackPct}% cashback
-                </motion.div>
-              )}
-            </div>
-
-            <h1 className="text-4xl md:text-6xl font-serif text-white mb-3 leading-tight tracking-tight">
+            <h1 className="mb-3 font-serif text-4xl leading-tight tracking-tight text-white md:text-6xl">
               {current.title}
             </h1>
             {current.description && (
-              <p className="text-sm md:text-base text-white/60 font-light leading-relaxed tracking-wide max-w-sm">
+              <p className="max-w-md text-sm leading-relaxed text-white/80 md:text-base">
                 {current.description}
               </p>
             )}
           </motion.div>
         </AnimatePresence>
 
-        {/* CTA button — bottom right */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={`cta-${currentIndex}`}
-            initial={{ opacity: 0, x: 14 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.55, delay: 0.15 }}
-          >
-            <Link href={`/collection/${current.id}`}>
-              <button
-                className="group flex items-center gap-2.5 text-sm tracking-widest uppercase font-medium transition-all duration-300"
-                style={{ color: GOLD }}
-                data-testid="hero-cta-button"
-              >
-                <span className="border-b border-transparent group-hover:border-current transition-colors duration-300">
-                  Ver coleção
-                </span>
-                <span
-                  className="flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-300 group-hover:bg-[#c9a96e] group-hover:border-[#c9a96e]"
-                  style={{ borderColor: GOLD }}
-                >
-                  <ArrowRight
-                    className="w-4 h-4 group-hover:text-black transition-colors duration-300"
-                    style={{ color: GOLD }}
-                  />
-                </span>
-              </button>
-            </Link>
-          </motion.div>
-        </AnimatePresence>
+        <Link
+          href={`/collection/${current.id}`}
+          className="group pointer-events-auto inline-flex min-h-11 flex-shrink-0 items-center gap-3 self-start text-sm font-medium uppercase tracking-widest text-gold md:self-auto"
+          data-testid="hero-cta-button"
+        >
+          Ver coleção
+          <span className="flex h-11 w-11 items-center justify-center rounded-full border border-gold transition-colors duration-300 group-hover:bg-gold group-hover:text-black">
+            <ArrowRight className="h-4 w-4" />
+          </span>
+        </Link>
       </div>
 
-      {/* Dot indicators — bottom center */}
-      <div className="absolute bottom-6 left-0 right-0 flex justify-center gap-3">
-        {collections.map((_, idx) => (
-          <button
-            key={idx}
-            onClick={() => emblaApi?.scrollTo(idx)}
-            className="transition-all duration-500"
-            style={{
-              height: '2px',
-              width: currentIndex === idx ? '40px' : '16px',
-              backgroundColor: currentIndex === idx ? GOLD : 'rgba(255,255,255,0.25)',
-            }}
-            data-testid={`hero-dot-${idx}`}
-          />
-        ))}
-      </div>
-    </div>
+      {collections.length > 1 && (
+        <div className="absolute inset-x-0 bottom-3 flex items-center px-4 md:bottom-6 md:justify-center">
+          {collections.map((col, idx) => (
+            <button
+              key={col.id}
+              onClick={() => emblaApi?.scrollTo(idx)}
+              aria-label={`Mostrar ${col.title}`}
+              aria-current={currentIndex === idx}
+              className="group flex h-11 items-center px-1.5"
+              data-testid={`hero-dot-${idx}`}
+            >
+              <span
+                className={`block h-0.5 transition-all duration-500 ${currentIndex === idx ? 'w-10 bg-gold' : 'w-4 bg-white/45 group-hover:bg-white/80'}`}
+              />
+            </button>
+          ))}
+          {!reducedMotion && (
+            <button
+              onClick={() => setIsPaused(paused => !paused)}
+              aria-label={isPaused ? 'Retomar a troca automática' : 'Pausar a troca automática'}
+              className="flex h-11 w-11 items-center justify-center text-white/65 transition-colors hover:text-gold"
+            >
+              {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }

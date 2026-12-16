@@ -12,13 +12,13 @@ passport.use(
         const user = await storage.getUserByEmail(email);
         
         if (!user) {
-          return done(null, false, { message: "Invalid email or password" });
+          return done(null, false, { message: "E-mail ou senha incorretos" });
         }
 
         const isValidPassword = await bcrypt.compare(password, user.password);
         
         if (!isValidPassword) {
-          return done(null, false, { message: "Invalid email or password" });
+          return done(null, false, { message: "E-mail ou senha incorretos" });
         }
 
         return done(null, user);

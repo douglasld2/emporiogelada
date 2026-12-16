@@ -1,4 +1,5 @@
 import express, { type Request, Response, NextFunction } from "express";
+import compression from "compression";
 import session from "express-session";
 import passport from "./auth";
 import { registerRoutes } from "./routes";
@@ -7,9 +8,14 @@ import { createServer } from "http";
 import path from "path";
 import PgSession from "connect-pg-simple";
 import pg from "pg";
+import { getAppSecret, securityHeaders } from "./security";
 
 const app = express();
 const httpServer = createServer(app);
+
+app.disable("x-powered-by");
+app.use(securityHeaders);
+app.use(compression());
 
 // Trust proxy for production (required for secure cookies behind reverse proxy)
 if (process.env.NODE_ENV === "production") {
@@ -38,26 +44,18 @@ app.use(
   express.static(path.resolve(process.cwd(), "attached_assets")),
 );
 
-// Warn at startup if SESSION_SECRET is not configured (security risk)
-if (!process.env.SESSION_SECRET) {
-  console.warn(
-    "[SECURITY WARNING] SESSION_SECRET environment variable is not set. " +
-    "Using the default fallback secret is insecure in production. " +
-    "Set SESSION_SECRET to a long, random string.",
-  );
-}
-
 // Configure session store
 const sessionConfig: any = {
-  secret:
-    process.env.SESSION_SECRET ||
-    "emporio-gelada-secret-key-change-in-production",
+  secret: getAppSecret(),
   resave: false,
   saveUninitialized: false,
   cookie: {
     secure: process.env.NODE_ENV === "production",
     httpOnly: true,
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+    // The store and its API share one domain. "lax" keeps other sites from
+    // sending requests as the signed-in customer, and the return from Mercado
+    // Pago still works because it is a plain page navigation.
+    sameSite: "lax",
     maxAge: 1000 * 60 * 60 * 24 * 7,
   },
 };
@@ -105,23 +103,12 @@ export function log(message: string, source = "express") {
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
 
   res.on("finish", () => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
-
-      log(logLine);
+      // Response bodies stay out of the log: they carry customers' personal data.
+      log(`${req.method} ${path} ${res.statusCode} in ${duration}ms`);
     }
   });
 
@@ -131,12 +118,24 @@ app.use((req, res, next) => {
 (async () => {
   await registerRoutes(httpServer, app);
 
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
+  // Unknown API addresses answer 404 instead of falling through to the page.
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "Não encontrado" });
+  });
 
-    res.status(status).json({ message });
-    throw err;
+  app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+    const status = err.status || err.statusCode || 500;
+    if (status >= 500) {
+      console.error(`${req.method} ${req.path} failed:`, err);
+    }
+    if (res.headersSent) return next(err);
+
+    // Internal details (SQL, file paths) are for the log only.
+    const error =
+      status >= 500
+        ? "Algo deu errado do nosso lado. Tente novamente em instantes."
+        : "Não foi possível processar a solicitação.";
+    res.status(status).json({ error, message: error });
   });
 
   // importantly only setup vite in development and after
@@ -158,7 +157,8 @@ app.use((req, res, next) => {
     {
       port,
       host: "0.0.0.0",
-      reusePort: true,
+      // Not supported on Windows, where the server would fail to start.
+      reusePort: process.platform !== "win32",
     },
     () => {
       log(`serving on port ${port}`);

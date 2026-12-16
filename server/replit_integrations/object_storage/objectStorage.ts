@@ -149,13 +149,17 @@ export class ObjectStorageService {
     return file;
   }
 
-  async downloadObject(file: File, res: Response, cacheTtlSec: number = 3600) {
+  async downloadObject(file: File, res: Response, cacheTtlSec: number = 2592000) {
     try {
       const [metadata] = await file.getMetadata();
       res.set({
         "Content-Type": metadata.contentType || "application/octet-stream",
         "Content-Length": String(metadata.size || ""),
         "Cache-Control": `public, max-age=${cacheTtlSec}`,
+        "X-Content-Type-Options": "nosniff",
+        // Files uploaded before only images were accepted cannot run scripts.
+        "Content-Security-Policy":
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       });
 
       const stream = file.createReadStream();

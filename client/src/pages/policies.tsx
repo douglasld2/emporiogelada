@@ -1,130 +1,92 @@
-import { Navigation } from "@/components/Navigation";
+import { useEffect } from "react";
+import { StorePage } from "@/components/StorePage";
 import { storeConfig } from "@/config/store";
-import { Shield, Truck, RefreshCw, Lock, AlertTriangle } from "lucide-react";
+import { whatsappLink } from "@/lib/whatsapp";
+import { Truck, RefreshCw, Lock, AlertTriangle } from "lucide-react";
 
 export default function PoliciesPage() {
   const { policies, contact } = storeConfig;
 
+  // Links from other pages point to one policy (/politicas#trocas)
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (id) document.getElementById(id)?.scrollIntoView();
+  }, []);
+
   const sections = [
-    {
-      icon: Truck,
-      title: policies.shipping.title,
-      color: "#c9a96e",
-      content: policies.shipping.content,
-    },
-    {
-      icon: RefreshCw,
-      title: policies.returns.title,
-      color: "#c9a96e",
-      content: policies.returns.content,
-    },
-    {
-      icon: Lock,
-      title: policies.privacy.title,
-      color: "#c9a96e",
-      content: policies.privacy.content,
-    },
-    {
-      icon: AlertTriangle,
-      title: policies.ageRestriction.title,
-      color: "#8b1a1a",
-      content: policies.ageRestriction.content,
-    },
+    { id: "entrega", icon: Truck, ...policies.shipping },
+    { id: "trocas", icon: RefreshCw, ...policies.returns },
+    { id: "privacidade", icon: Lock, ...policies.privacy },
+    { id: "idade", icon: AlertTriangle, ...policies.ageRestriction },
   ];
 
   return (
-    <div className="min-h-screen bg-white">
-      <Navigation />
-
-      {/* Hero */}
-      <section
-        className="pt-32 pb-16 text-white"
-        style={{ background: "linear-gradient(135deg, #000000 0%, #000000 100%)" }}
-      >
-        <div className="container mx-auto px-6 text-center">
-          <div className="flex justify-center mb-6">
-            <div
-              className="w-16 h-16 rounded-full flex items-center justify-center"
-              style={{ backgroundColor: "rgba(201,169,110,0.15)", border: "1px solid rgba(201,169,110,0.3)" }}
-            >
-              <Shield className="w-8 h-8" style={{ color: "#c9a96e" }} />
-            </div>
-          </div>
-          <h1 className="text-4xl md:text-5xl font-serif mb-4">Políticas da Loja</h1>
-          <p className="text-gray-400 max-w-xl mx-auto">
-            Transparência e compromisso com nossos clientes em todas as etapas da compra.
-          </p>
-        </div>
-      </section>
-
-      {/* Navigation Pills */}
-      <nav className="sticky top-0 z-30 bg-white border-b border-gray-100 shadow-sm">
-        <div className="container mx-auto px-6 overflow-x-auto">
-          <div className="flex gap-6 py-4 whitespace-nowrap">
-            {sections.map((s, i) => (
-              <a
-                key={i}
-                href={`#policy-${i}`}
-                className="text-sm font-medium transition-colors hover:opacity-70"
-                style={{ color: "#000000" }}
-              >
-                {s.title}
-              </a>
-            ))}
-          </div>
-        </div>
-      </nav>
-
-      {/* Policy Sections */}
-      <div className="container mx-auto px-6 py-16 max-w-3xl">
-        {sections.map((section, i) => (
-          <section key={i} id={`policy-${i}`} className="mb-16 scroll-mt-24">
-            <div className="flex items-center gap-4 mb-6">
-              <div
-                className="w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0"
-                style={{ backgroundColor: `${section.color}15`, border: `1px solid ${section.color}30` }}
-              >
-                <section.icon className="w-6 h-6" style={{ color: section.color }} />
-              </div>
-              <h2 className="text-2xl font-serif" style={{ color: "#000000" }}>
-                {section.title}
-              </h2>
-            </div>
-            <div
-              className="space-y-3"
-              style={{ borderLeft: `3px solid ${section.color}30`, paddingLeft: "1.5rem" }}
-            >
-              {section.content.map((paragraph, j) => (
-                <p key={j} className="text-gray-600 leading-relaxed">
-                  {paragraph}
-                </p>
-              ))}
-            </div>
-          </section>
-        ))}
-      </div>
-
-      {/* Footer Banner */}
-      <section className="py-12 text-center text-white" style={{ backgroundColor: "#000000" }}>
-        <p className="text-gray-400 text-sm max-w-xl mx-auto px-6">
-          Dúvidas? Entre em contato pelo{" "}
-          <a
-            href={`https://wa.me/${contact.phoneClean}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline"
-            style={{ color: "#c9a96e" }}
-          >
-            WhatsApp
-          </a>{" "}
-          ou{" "}
-          <a href={`mailto:${contact.email}`} className="underline" style={{ color: "#c9a96e" }}>
-            e-mail
-          </a>
-          .
+    <StorePage>
+      <div className="container mx-auto max-w-5xl px-6 pb-20 pt-28 md:pt-40">
+        <h1 className="mb-4 font-serif text-4xl leading-tight md:text-6xl">
+          Políticas da Loja
+        </h1>
+        <p className="max-w-xl text-muted-foreground">
+          Transparência e compromisso com nossos clientes em todas as etapas da
+          compra.
         </p>
-        <p className="text-gray-600 text-xs mt-4">Última atualização: março de 2026</p>
-      </section>
-    </div>
+
+        <div className="mt-10 grid gap-10 md:mt-14 lg:grid-cols-[16rem_1fr] lg:gap-16">
+          <nav aria-label="Nesta página">
+            <ul className="divide-y divide-border border-y border-border lg:sticky lg:top-28">
+              {sections.map((section) => (
+                <li key={section.id}>
+                  <a
+                    href={`#${section.id}`}
+                    className="flex min-h-12 items-center gap-3 text-sm transition-colors hover:text-gold"
+                  >
+                    <section.icon className="h-4 w-4 flex-shrink-0 text-gold" />
+                    {section.title}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+
+          <div className="space-y-14">
+            {sections.map((section) => (
+              <section key={section.id} id={section.id} className="scroll-mt-28">
+                <h2 className="mb-4 font-serif text-2xl md:text-3xl">
+                  {section.title}
+                </h2>
+                <div className="max-w-prose space-y-3 leading-relaxed text-white/80">
+                  {section.content.map((paragraph) => (
+                    <p key={paragraph}>{paragraph}</p>
+                  ))}
+                </div>
+              </section>
+            ))}
+
+            <div className="border-t border-border pt-8 text-sm text-muted-foreground">
+              <p>
+                Dúvidas? Entre em contato pelo{" "}
+                <a
+                  href={whatsappLink()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-gold underline underline-offset-4"
+                >
+                  WhatsApp
+                </a>{" "}
+                ou{" "}
+                <a
+                  href={`mailto:${contact.email}`}
+                  className="text-gold underline underline-offset-4"
+                >
+                  e-mail
+                </a>
+                .
+              </p>
+              <p className="mt-2">Última atualização: março de 2026</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </StorePage>
   );
 }

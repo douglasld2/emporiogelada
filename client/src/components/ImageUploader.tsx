@@ -3,6 +3,7 @@ import Cropper from 'react-easy-crop';
 import type { Area, Point } from 'react-easy-crop';
 import { Upload, X, Crop, RotateCw, ZoomIn, ZoomOut, Check, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { shrinkImage } from '@/lib/shrinkImage';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 interface ImageUploaderProps {
@@ -38,10 +39,15 @@ async function getCroppedImg(
   ctx.drawImage(image, 0, 0);
 
   return new Promise((resolve, reject) => {
-    canvas.toBlob(blob => {
-      if (blob) resolve(blob);
-      else reject(new Error('Canvas is empty'));
-    }, 'image/jpeg', 0.92);
+    // WebP keeps a transparent background; JPEG would paint it black. Browsers
+    // that cannot write WebP answer with a PNG, too heavy for a photo.
+    canvas.toBlob(webp => {
+      if (webp?.type === 'image/webp') return resolve(webp);
+      canvas.toBlob(jpeg => {
+        if (jpeg) resolve(jpeg);
+        else reject(new Error('Canvas is empty'));
+      }, 'image/jpeg', 0.92);
+    }, 'image/webp', 0.95);
   });
 }
 
@@ -105,22 +111,22 @@ export function ImageUploader({ value, onChange, aspectRatio = 3 / 4, label = 'I
     }
   };
 
-  const handleUploadCropped = async () => {
-    if (!imageSrc || !croppedAreaPixels) return;
-
+  const upload = async (getImage: () => Promise<Blob>) => {
     setIsUploading(true);
     try {
-      const croppedBlob = await getCroppedImg(imageSrc, croppedAreaPixels, rotation, brightness, contrast);
+      const image = await getImage();
+      const file = await shrinkImage(
+        new File([image], `image_${Date.now()}`, { type: image.type || 'image/jpeg' }),
+      );
 
-      const fileName = `image_${Date.now()}.jpg`;
       const res = await fetch('/api/uploads/request-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          name: fileName,
-          size: croppedBlob.size,
-          contentType: 'image/jpeg',
+          name: file.name,
+          size: file.size,
+          contentType: file.type,
         }),
       });
 
@@ -130,8 +136,8 @@ export function ImageUploader({ value, onChange, aspectRatio = 3 / 4, label = 'I
 
       const uploadRes = await fetch(uploadURL, {
         method: 'PUT',
-        body: croppedBlob,
-        headers: { 'Content-Type': 'image/jpeg' },
+        body: file,
+        headers: { 'Content-Type': file.type },
       });
 
       if (!uploadRes.ok) throw new Error('Erro ao fazer upload da imagem');
@@ -147,47 +153,14 @@ export function ImageUploader({ value, onChange, aspectRatio = 3 / 4, label = 'I
     }
   };
 
-  const handleUploadOriginal = async () => {
+  const handleUploadCropped = () => {
+    if (!imageSrc || !croppedAreaPixels) return;
+    upload(() => getCroppedImg(imageSrc, croppedAreaPixels, rotation, brightness, contrast));
+  };
+
+  const handleUploadOriginal = () => {
     if (!imageSrc) return;
-
-    setIsUploading(true);
-    try {
-      const response = await fetch(imageSrc);
-      const blob = await response.blob();
-
-      const fileName = `image_${Date.now()}.jpg`;
-      const res = await fetch('/api/uploads/request-url', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          name: fileName,
-          size: blob.size,
-          contentType: blob.type || 'image/jpeg',
-        }),
-      });
-
-      if (!res.ok) throw new Error('Erro ao solicitar URL de upload');
-
-      const { uploadURL, objectPath } = await res.json();
-
-      const uploadRes = await fetch(uploadURL, {
-        method: 'PUT',
-        body: blob,
-        headers: { 'Content-Type': blob.type || 'image/jpeg' },
-      });
-
-      if (!uploadRes.ok) throw new Error('Erro ao fazer upload da imagem');
-
-      onChange(objectPath);
-      setIsEditorOpen(false);
-      setImageSrc(null);
-    } catch (error) {
-      console.error('Upload error:', error);
-      alert('Erro ao fazer upload. Tente novamente.');
-    } finally {
-      setIsUploading(false);
-    }
+    upload(async () => (await fetch(imageSrc)).blob());
   };
 
   return (

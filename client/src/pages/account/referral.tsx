@@ -28,7 +28,7 @@ interface MyReferrals {
 
 const STATUS_CONFIG = {
   pending: { label: 'Aguardando compra', icon: Clock, color: '#f59e0b' },
-  available: { label: 'Recompensa disponível!', icon: CheckCircle, color: '#16a34a' },
+  available: { label: 'Recompensa disponível!', icon: CheckCircle, color: '#4ade80' },
   used: { label: 'Recompensa usada', icon: Check, color: '#9ca3af' },
 };
 
@@ -75,11 +75,11 @@ export default function AccountReferral() {
       <h1 className="text-2xl font-serif mb-8">Indicações</h1>
 
       {/* Your referral link */}
-      <div className="rounded-xl overflow-hidden mb-6" style={{ background: 'linear-gradient(135deg, #111 0%, #1a1a1a 100%)', border: '1px solid rgba(201,169,110,0.2)' }}>
+      <div className="rounded-xl overflow-hidden mb-6 border border-gold/30 bg-card">
         <div className="p-6">
           <div className="flex items-center gap-2 mb-2">
             <Gift className="w-5 h-5" style={{ color: GOLD }} />
-            <p className="font-semibold text-white text-sm uppercase tracking-widest" style={{ color: GOLD }}>Seu link de indicação</p>
+            <h2 className="font-serif text-lg text-white">Seu link de indicação</h2>
           </div>
           <p className="text-white/70 text-sm mb-5">
             Compartilhe o link abaixo. Quando um amigo fizer a primeira compra qualificada
@@ -90,18 +90,18 @@ export default function AccountReferral() {
           {codeData ? (
             <div className="space-y-3">
               <div className="flex items-center gap-2 rounded-lg px-3 py-2.5" style={{ backgroundColor: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)' }}>
-                <Link2 className="w-4 h-4 text-white/40 flex-shrink-0" />
+                <Link2 className="w-4 h-4 text-white/60 flex-shrink-0" />
                 <span className="text-white text-sm flex-1 truncate">{codeData.link}</span>
                 <button
                   onClick={handleCopy}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors text-black"
-                  style={{ backgroundColor: copied ? '#16a34a' : GOLD }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 min-h-11 rounded-md text-sm font-semibold transition-colors text-black"
+                  style={{ backgroundColor: copied ? '#4ade80' : GOLD }}
                   data-testid="button-copy-referral-link"
                 >
                   {copied ? <><Check className="w-3.5 h-3.5" /> Copiado!</> : <><Copy className="w-3.5 h-3.5" /> Copiar</>}
                 </button>
               </div>
-              <p className="text-white/40 text-xs text-center">Código: <strong className="text-white/60">{codeData.code}</strong></p>
+              <p className="text-white/65 text-sm text-center">Código: <strong className="text-white">{codeData.code}</strong></p>
             </div>
           ) : (
             <div className="animate-pulse h-10 rounded-lg bg-white/10" />
@@ -118,7 +118,7 @@ export default function AccountReferral() {
                   ? `1 crédito de ${rewardLabel} disponível`
                   : `${availableCount} créditos de ${rewardLabel} acumulados`}
               </p>
-              <p className="text-green-300/70 text-xs">
+              <p className="text-green-300 text-sm">
                 1 crédito é usado por compra
                 {myData && myData.minReferrerPurchase > 0 && ` (compra mínima R$ ${Number(myData.minReferrerPurchase).toFixed(2).replace('.', ',')})`}.
                 {availableCount > 1 && ` Os demais ficam guardados para as próximas compras.`}
@@ -129,8 +129,8 @@ export default function AccountReferral() {
       </div>
 
       {/* How it works */}
-      <div className="bg-white border border-gray-100 rounded-xl p-6 mb-6">
-        <h2 className="font-semibold text-gray-800 mb-4 text-sm uppercase tracking-widest">Como funciona</h2>
+      <div className="bg-card border border-border rounded-xl p-5 md:p-6 mb-6">
+        <h2 className="font-serif text-lg mb-4">Como funciona</h2>
         <div className="space-y-4">
           {[
             { n: '1', text: 'Compartilhe seu link com amigos' },
@@ -142,35 +142,35 @@ export default function AccountReferral() {
               <div className="w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 text-xs font-bold text-black" style={{ backgroundColor: GOLD }}>
                 {step.n}
               </div>
-              <p className="text-sm text-gray-600 pt-0.5">{step.text}</p>
+              <p className="text-sm text-muted-foreground pt-0.5">{step.text}</p>
             </div>
           ))}
         </div>
       </div>
 
       {/* Referral list */}
-      <div className="bg-white border border-gray-100 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-gray-100 flex items-center gap-2">
-          <Users className="w-4 h-4 text-gray-400" />
-          <h2 className="font-semibold text-gray-800 text-sm">Histórico de Indicações</h2>
+      <div className="bg-card border border-border rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-border flex items-center gap-2">
+          <Users className="w-4 h-4 text-muted-foreground" />
+          <h2 className="font-serif text-lg">Histórico de Indicações</h2>
         </div>
 
         {!myData || myData.referrals.length === 0 ? (
           <div className="py-12 text-center">
-            <Gift className="w-12 h-12 mx-auto mb-3 text-gray-200" />
-            <p className="text-gray-400 text-sm">Nenhuma indicação registrada ainda.</p>
-            <p className="text-gray-300 text-xs mt-1">Compartilhe seu link para começar!</p>
+            <Gift className="w-12 h-12 mx-auto mb-3 text-muted-foreground" />
+            <p className="text-muted-foreground text-sm">Nenhuma indicação registrada ainda.</p>
+            <p className="text-muted-foreground text-xs mt-1">Compartilhe seu link para começar!</p>
           </div>
         ) : (
-          <div className="divide-y divide-gray-50">
+          <div className="divide-y divide-border">
             {myData.referrals.map(r => {
               const cfg = STATUS_CONFIG[r.status] ?? STATUS_CONFIG.pending;
               const Icon = cfg.icon;
               return (
-                <div key={r.id} className="px-6 py-4 flex items-center justify-between">
+                <div key={r.id} className="px-5 md:px-6 py-4 flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="text-sm font-medium text-gray-800">{r.referredEmail}</p>
-                    <p className="text-xs text-gray-400 mt-0.5">
+                    <p className="break-all text-sm font-medium text-foreground">{r.referredEmail}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
                       {format(new Date(r.createdAt), "dd 'de' MMMM 'de' yyyy", { locale: ptBR })}
                     </p>
                   </div>

@@ -192,7 +192,7 @@ export default function AdminKits() {
                         </span>
                       )}
                     </div>
-                    {kit.description && <p className="text-sm text-gray-500 mt-0.5">{kit.description}</p>}
+                    {kit.description && <p className="mt-0.5 line-clamp-2 text-sm text-gray-500">{kit.description}</p>}
                     <div className="flex items-center gap-3 mt-1">
                       <span className="font-medium text-sm">{formatCurrency(kit.price)}</span>
                       {kit.promotionPrice && (

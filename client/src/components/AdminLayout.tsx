@@ -9,7 +9,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
 import { storeConfig } from '@/config/store';
-import logoImg from "/logo.png";
+import logoImg from "/logo.webp";
 
 const SIDEBAR_BG = "#0d0d0d";
 const SIDEBAR_BORDER = "rgba(201,169,110,0.12)";

@@ -1,10 +1,12 @@
 import { useRoute, Link } from "wouter";
 import { useStore } from "@/lib/StoreContext";
-import { Navigation } from "@/components/Navigation";
-import { motion } from "framer-motion";
+import {
+  PageHero,
+  StoreLoading,
+  StoreMessage,
+  StorePage,
+} from "@/components/StorePage";
 import { ArrowRight, Package, Zap, RotateCcw } from "lucide-react";
-import logoImg from "/logo.png";
-import { storeConfig } from "@/config/store";
 
 function promoLabel(promo: any): string {
   if (!promo) return "";
@@ -28,10 +30,14 @@ function getCollectionPromo(
   );
 }
 
+const badge =
+  "flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold";
+
 export default function GroupPage() {
   const [, params] = useRoute("/grupo/:id");
   const groupId = params?.id;
-  const { groups, collections, products, activePromotions } = useStore();
+  const { groups, collections, products, activePromotions, isLoadingGroups } =
+    useStore();
 
   const group = groups.find((g) => g.id === groupId);
   const subgroups = collections
@@ -39,23 +45,12 @@ export default function GroupPage() {
     .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
 
   if (!group) {
+    if (isLoadingGroups) return <StoreLoading />;
     return (
-      <div
-        className="min-h-screen flex items-center justify-center"
-        style={{ backgroundColor: "#000000" }}
-      >
-        <div className="text-center text-white">
-          <p className="text-xl font-serif mb-4">Grupo não encontrado</p>
-          <Link href="/shop">
-            <span
-              className="text-sm underline cursor-pointer"
-              style={{ color: "#c9a96e" }}
-            >
-              Ir para a loja →
-            </span>
-          </Link>
-        </div>
-      </div>
+      <StoreMessage
+        title="Grupo não encontrado"
+        text="Ele pode ter mudado de nome. Veja todos os produtos na loja."
+      />
     );
   }
 
@@ -65,244 +60,122 @@ export default function GroupPage() {
     ).length;
 
   return (
-    <div className="min-h-screen bg-white">
-      <Navigation />
+    <StorePage>
+      <PageHero
+        title={group.name}
+        description={group.description}
+        image={group.image}
+        crumbs={[{ label: "Início", href: "/" }]}
+      />
 
-      {/* Hero */}
-      <div className="relative h-[50vh] md:h-[60vh] overflow-hidden">
-        {group.image ? (
-          <img
-            src={group.image}
-            alt={group.name}
-            className="absolute inset-0 w-full h-full object-cover"
-          />
-        ) : (
-          <div
-            className="absolute inset-0"
-            style={{ backgroundColor: "#000000" }}
-          />
-        )}
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              "linear-gradient(to bottom, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.85) 100%)",
-          }}
-        />
-
-        {/* Breadcrumb */}
-        <div className="absolute top-24 left-6 md:left-12 flex items-center gap-2 text-xs text-gray-300 uppercase tracking-widest">
-          <Link href="/">
-            <span className="hover:text-white cursor-pointer transition-colors">
-              Início
-            </span>
-          </Link>
-          <span>/</span>
-          <span style={{ color: "#c9a96e" }}>{group.name}</span>
-        </div>
-
-        <div className="absolute inset-0 flex flex-col items-center justify-center text-center text-white px-6">
-          <motion.span
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
-            className="text-xs uppercase tracking-[0.4em] mb-4"
-            style={{ color: "#c9a96e" }}
-          >
-            {subgroups.length === 1 ? "categoria" : "categorias"}
-          </motion.span>
-          <motion.h1
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.2 }}
-            className="text-5xl md:text-7xl font-serif mb-4"
-          >
-            {group.name}
-          </motion.h1>
-          {group.description && (
-            <motion.p
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.3 }}
-              className="text-gray-300 max-w-lg text-lg"
-            >
-              {group.description}
-            </motion.p>
-          )}
-        </div>
-      </div>
-
-      {/* Subgroups Grid */}
-      <section className="container mx-auto px-6 py-16">
+      <section className="container mx-auto px-4 py-12 md:px-6 md:py-16">
         {subgroups.length === 0 ? (
-          <div className="text-center py-20 text-gray-400">
-            <Package className="w-12 h-12 mx-auto mb-4 opacity-30" />
-            <p className="text-lg font-serif mb-2">
+          <div className="py-16 text-center">
+            <Package className="mx-auto mb-4 h-12 w-12 text-gold/50" />
+            <p className="mb-2 font-serif text-lg">
               Nenhuma categoria cadastrada ainda
             </p>
-            <p className="text-sm">
-              As categorias de <strong>{group.name}</strong> aparecerão aqui em
-              breve.
+            <p className="text-sm text-muted-foreground">
+              As categorias de {group.name} aparecerão aqui em breve.
             </p>
           </div>
         ) : (
           <>
-            <div className="text-center mb-10">
-              <span
-                className="text-xs uppercase tracking-[0.4em] block mb-2"
-                style={{ color: "#c9a96e" }}
-              >
-                Navegue por categoria
-              </span>
-              <h2
-                className="text-3xl md:text-4xl font-serif"
-                style={{ color: "#000000" }}
-              >
-                Categorias de {group.name}
-              </h2>
-            </div>
+            <h2 className="mb-6 font-serif text-2xl md:mb-8 md:text-4xl">
+              Categorias de {group.name}
+            </h2>
 
             <div
-              className={`grid gap-6 ${
+              className={`grid gap-4 md:gap-6 ${
                 subgroups.length === 1
-                  ? "grid-cols-1 max-w-sm mx-auto"
+                  ? "max-w-xl grid-cols-1"
                   : subgroups.length === 2
-                    ? "grid-cols-1 md:grid-cols-2 max-w-2xl mx-auto"
-                    : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
+                    ? "grid-cols-1 md:grid-cols-2"
+                    : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
               }`}
             >
-              {subgroups.map((sub, i) => {
+              {subgroups.map((sub) => {
                 const count = getProductCount(sub.id);
                 const promo = getCollectionPromo(
                   activePromotions,
                   sub.id,
-                  groupId!,
+                  group.id,
                 );
-                const cashbackPct: number | null =
-                  (sub as any).cashbackPct ?? null;
+                const cashbackPct: number = (sub as any).cashbackPct ?? 0;
                 return (
-                  <motion.div
+                  <Link
                     key={sub.id}
-                    initial={{ opacity: 0, y: 30 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: i * 0.08, duration: 0.5 }}
+                    href={`/collection/${sub.id}`}
+                    className="group relative flex aspect-[16/10] flex-col justify-end overflow-hidden rounded-xl border border-gold/15 bg-card sm:aspect-[4/3]"
                   >
-                    <Link href={`/collection/${sub.id}`}>
-                      <div className="group relative overflow-hidden rounded-2xl cursor-pointer shadow-md hover:shadow-xl transition-all duration-300">
-                        {/* Image */}
-                        <div
-                          className="relative"
-                          style={{ aspectRatio: "4/3" }}
-                        >
-                          {sub.image ? (
-                            <img
-                              src={sub.image}
-                              alt={sub.title}
-                              className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                            />
-                          ) : (
-                            <div
-                              className="w-full h-full flex items-center justify-center"
-                              style={{ backgroundColor: "#000000" }}
-                            >
-                              <Package
-                                className="w-16 h-16 opacity-20"
-                                style={{ color: "#c9a96e" }}
-                              />
-                            </div>
-                          )}
-                          <div
-                            className="absolute inset-0 transition-opacity duration-300 group-hover:opacity-70"
-                            style={{
-                              background:
-                                "linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.2) 60%)",
-                            }}
-                          />
-
-                          {/* Badges */}
-                          <div className="absolute top-3 left-3 flex flex-col gap-1.5 z-10">
-                            {promo && (
-                              <div
-                                className="flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wider"
-                                style={{
-                                  backgroundColor: "rgba(139,26,26,0.88)",
-                                  color: "#ffbbbb",
-                                  border: "1px solid rgba(139,26,26,0.65)",
-                                }}
-                              >
-                                <Zap className="w-2.5 h-2.5" />
-                                {promoLabel(promo)}
-                              </div>
-                            )}
-                            {cashbackPct && cashbackPct > 0 && (
-                              <div
-                                className="flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wider"
-                                style={{
-                                  backgroundColor: "rgba(201,169,110,0.15)",
-                                  color: "#c9a96e",
-                                  border: "1px solid rgba(201,169,110,0.55)",
-                                  backdropFilter: "blur(4px)",
-                                }}
-                              >
-                                <RotateCcw className="w-2.5 h-2.5" />
-                                {cashbackPct}% cashback
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Content */}
-                        <div className="absolute bottom-0 left-0 right-0 p-6 text-white">
-                          <h3 className="text-xl md:text-2xl font-serif mb-1">
-                            {sub.title}
-                          </h3>
-                          {sub.description && (
-                            <p className="text-sm opacity-70 mb-3 line-clamp-2">
-                              {sub.description}
-                            </p>
-                          )}
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs opacity-60">
-                              {count > 0
-                                ? `${count} produto${count !== 1 ? "s" : ""}`
-                                : "Ver produtos"}
-                            </span>
-                            <span
-                              className="flex items-center gap-1 text-xs font-medium transition-transform duration-200 group-hover:translate-x-1"
-                              style={{ color: "#c9a96e" }}
-                            >
-                              Explorar <ArrowRight className="w-3 h-3" />
-                            </span>
-                          </div>
-                        </div>
+                    {sub.image ? (
+                      <img
+                        src={sub.image}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="absolute inset-0 flex items-center justify-center pb-20">
+                        <Package className="h-14 w-14 text-gold/40" />
                       </div>
-                    </Link>
-                  </motion.div>
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black via-black/55 via-40% to-transparent" />
+
+                    <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
+                      {promo && (
+                        <span className={`${badge} bg-wine text-white`}>
+                          <Zap className="h-3 w-3" />
+                          {promoLabel(promo)}
+                        </span>
+                      )}
+                      {cashbackPct > 0 && (
+                        <span className={`${badge} bg-black/85 text-gold`}>
+                          <RotateCcw className="h-3 w-3" />
+                          {cashbackPct}% cashback
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="relative p-5 text-white md:p-6">
+                      <h3 className="font-serif text-xl leading-tight md:text-2xl">
+                        {sub.title}
+                      </h3>
+                      {sub.description && (
+                        <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-white/75">
+                          {sub.description}
+                        </p>
+                      )}
+                      <div className="mt-3 flex items-center justify-between text-sm">
+                        <span className="tabular-nums text-white/75">
+                          {count > 0
+                            ? `${count} produto${count !== 1 ? "s" : ""}`
+                            : "Ver produtos"}
+                        </span>
+                        <span className="flex items-center gap-2 text-gold">
+                          Explorar
+                          <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
+                        </span>
+                      </div>
+                    </div>
+                  </Link>
                 );
               })}
             </div>
           </>
         )}
-      </section>
 
-      {/* Footer */}
-      <footer className="py-10 text-center border-t border-gray-100">
-        <div className="flex justify-center mb-4">
-          <img
-            src={logoImg}
-            alt={storeConfig.name}
-            className="h-10 w-auto object-contain opacity-40"
-          />
-        </div>
-        <Link href="/shop">
-          <span
-            className="text-xs uppercase tracking-widest cursor-pointer hover:opacity-70 transition-opacity"
-            style={{ color: "#000000" }}
+        <div className="mt-12 text-center">
+          <Link
+            href="/shop"
+            className="inline-flex min-h-11 items-center gap-2 text-sm text-gold underline-offset-4 hover:underline"
           >
-            ← Ver todos os produtos
-          </span>
-        </Link>
-      </footer>
-    </div>
+            Ver todos os produtos
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
+      </section>
+    </StorePage>
   );
 }

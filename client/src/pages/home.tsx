@@ -2,28 +2,25 @@ import { useState, useEffect } from "react";
 import { Link } from "wouter";
 import { HeroCarousel } from "@/components/HeroCarousel";
 import { Navigation } from "@/components/Navigation";
+import { SiteFooter } from "@/components/SiteFooter";
 import { useStore } from "@/lib/StoreContext";
 import { useKitsWithItems } from "@/lib/api";
-import { storeConfig } from "@/config/store";
 import {
   Package,
   Gift,
-  Instagram,
-  Facebook,
-  Phone,
-  Mail,
   MapPin,
   Clock,
-  Shield,
+  Award,
   ArrowRight,
+  BookOpen,
   ChevronRight,
   Navigation2,
   Zap,
 } from "lucide-react";
-import logoImg from "/logo.png";
 import {
   motion,
   useMotionValue,
+  useReducedMotion,
   useTransform,
   animate as animateValue,
 } from "framer-motion";
@@ -57,29 +54,57 @@ const PHYSICAL_STORES = [
   },
 ];
 
-function getStoreStatus(openTime: string, closeTime: string) {
-  const now = new Date();
-  const [oh, om] = openTime.split(":").map(Number);
-  const [ch, cm] = closeTime.split(":").map(Number);
-  const nowMin = now.getHours() * 60 + now.getMinutes();
-  const openMin = oh * 60 + om;
-  const closeMin = ch * 60 + cm;
-  if (nowMin >= openMin && nowMin < closeMin) {
-    return { open: true, label: `Aberto · Fecha às ${closeTime}` };
-  }
-  if (nowMin < openMin) {
-    return { open: false, label: `Abre às ${openTime}` };
-  }
-  return { open: false, label: "Fechado hoje" };
+const DIAGONAL_TEXTURE =
+  "repeating-linear-gradient(45deg, transparent, transparent 60px, rgb(201 169 110 / 0.04) 60px, rgb(201 169 110 / 0.04) 61px)";
+
+/** Minutes since midnight in the stores' own time zone, not the visitor's. */
+function minutesInJuizDeFora() {
+  const [hour, minute] = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "America/Sao_Paulo",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  })
+    .format(new Date())
+    .split(":")
+    .map(Number);
+  return hour * 60 + minute;
 }
 
-function PhysicalStoreCard({
-  store,
-  index,
+function getStoreStatus(openTime: string, closeTime: string) {
+  const [oh, om] = openTime.split(":").map(Number);
+  const [ch, cm] = closeTime.split(":").map(Number);
+  const now = minutesInJuizDeFora();
+  if (now < oh * 60 + om) return { open: false, label: `Abre às ${openTime}` };
+  if (now < ch * 60 + cm)
+    return { open: true, label: `Aberto · Fecha às ${closeTime}` };
+  return { open: false, label: "Fechado agora" };
+}
+
+function SectionTitle({
+  title,
+  children,
 }: {
-  store: (typeof PHYSICAL_STORES)[0];
-  index: number;
+  title: string;
+  children?: React.ReactNode;
 }) {
+  return (
+    <div className="mb-10 text-center md:mb-12">
+      <h2 className="font-serif text-3xl leading-tight text-white md:text-5xl">
+        {title}
+      </h2>
+      <div className="gold-ornament mt-5">
+        <span />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+const storeButton =
+  "inline-flex min-h-11 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-full border border-gold/35 bg-gold/10 px-4 text-sm font-medium text-gold transition-colors hover:border-gold hover:bg-gold hover:text-black";
+
+function PhysicalStoreCard({ store }: { store: (typeof PHYSICAL_STORES)[0] }) {
   const [status, setStatus] = useState(() =>
     getStoreStatus(store.openTime, store.closeTime),
   );
@@ -94,281 +119,112 @@ function PhysicalStoreCard({
   const shortName = store.name.replace("Empório Gelada ", "");
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 24 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true }}
-      transition={{ duration: 0.6, delay: index * 0.12 }}
-      className="relative overflow-hidden rounded-2xl flex flex-col"
-      style={{
-        backgroundColor: "#0f0f0f",
-        border: "1px solid rgba(201,169,110,0.28)",
-        boxShadow:
-          "0 4px 32px rgba(0,0,0,0.5), inset 0 1px 0 rgba(201,169,110,0.12)",
-      }}
-    >
-      {/* Gold top accent line */}
-      <div
-        className="h-px w-full"
-        style={{
-          background:
-            "linear-gradient(90deg, transparent, #c9a96e, transparent)",
-        }}
-      />
-
-      {/* Decorative corner ornament */}
-      <div
-        className="absolute top-4 right-4 text-[10px] tracking-[0.3em] uppercase font-medium px-2.5 py-1 rounded-full"
-        style={{
-          backgroundColor: "rgba(201,169,110,0.1)",
-          color: "rgba(201,169,110,0.7)",
-          border: "1px solid rgba(201,169,110,0.2)",
-        }}
-      >
-        Desde 2016
+    <div className="flex flex-col gap-5 rounded-xl border border-gold/25 bg-card p-6">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h3 className="font-serif text-2xl leading-tight text-white">
+          {shortName}
+        </h3>
+        <span
+          className={`flex items-center gap-2 text-sm font-medium ${status.open ? "text-green-400" : "text-gold"}`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${status.open ? "bg-green-400" : "bg-gold/60"}`}
+          />
+          {status.label}
+        </span>
       </div>
 
-      {/* Card content */}
-      <div className="p-6 flex flex-col gap-5 flex-1">
-        {/* Header: icon + store name */}
-        <div className="flex items-center gap-4 pr-20">
-          <div
-            className="flex-shrink-0 w-14 h-14 rounded-full flex items-center justify-center"
-            style={{
-              backgroundColor: "rgba(201,169,110,0.08)",
-              border: "1px solid rgba(201,169,110,0.3)",
-              boxShadow: "0 0 20px rgba(201,169,110,0.08)",
-            }}
-          >
-            <MapPin className="w-6 h-6" style={{ color: "#c9a96e" }} />
-          </div>
-          <div>
-            <p
-              className="text-[9px] tracking-[0.35em] uppercase mb-1"
-              style={{ color: "rgba(201,169,110,0.55)" }}
-            >
-              Loja Física
-            </p>
-            <h3 className="font-serif text-white text-xl leading-tight">
-              {shortName}
-            </h3>
-          </div>
-        </div>
-
-        {/* Gold divider */}
-        <div
-          className="h-px w-full"
-          style={{
-            background:
-              "linear-gradient(90deg, rgba(201,169,110,0.25), transparent)",
-          }}
-        />
-
-        {/* Address block */}
-        <div className="space-y-1.5">
-          <div className="flex items-start gap-2.5">
-            <div
-              className="w-1 h-1 rounded-full mt-1.5 flex-shrink-0"
-              style={{ backgroundColor: "#c9a96e", opacity: 0.6 }}
-            />
-            <p className="text-sm" style={{ color: "rgba(255,255,255,0.65)" }}>
-              {store.address}
-            </p>
-          </div>
-          <div className="flex items-start gap-2.5">
-            <div
-              className="w-1 h-1 rounded-full mt-1.5 flex-shrink-0"
-              style={{ backgroundColor: "#c9a96e", opacity: 0.6 }}
-            />
-            <p className="text-sm" style={{ color: "rgba(255,255,255,0.45)" }}>
-              {store.neighborhood}
-            </p>
-          </div>
-          <div className="flex items-start gap-2.5">
-            <Clock
-              className="w-3 h-3 mt-0.5 flex-shrink-0"
-              style={{ color: "rgba(201,169,110,0.5)" }}
-            />
-            <p className="text-sm" style={{ color: "rgba(255,255,255,0.45)" }}>
-              {store.openTime} – {store.closeTime}h
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-3 mt-auto pt-1">
-          <div className="flex items-center gap-2">
-            <div
-              className="w-2 h-2 rounded-full flex-shrink-0"
-              style={{
-                backgroundColor: status.open
-                  ? "#4ade80"
-                  : "rgba(201,169,110,0.5)",
-                boxShadow: status.open ? "0 0 6px #4ade80" : "none",
-              }}
-            />
-            <span
-              className="text-xs font-medium"
-              style={{
-                color: status.open ? "#4ade80" : "rgba(201,169,110,0.75)",
-              }}
-            >
-              {status.label}
-            </span>
-          </div>
-        </div>
-
-        {/* Status + CTA */}
-        <div className="flex items-center justify-between gap-3 mt-auto pt-1">
-          <a
-            href={store.onlineMenu}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 text-xs font-medium px-4 py-2 rounded-full transition-all duration-200"
-            style={{
-              backgroundColor: "rgba(201,169,110,0.12)",
-              color: "#c9a96e",
-              border: "1px solid rgba(201,169,110,0.3)",
-            }}
-            onMouseEnter={(e) => {
-              (e.currentTarget as HTMLElement).style.backgroundColor =
-                "rgba(201,169,110,0.22)";
-              (e.currentTarget as HTMLElement).style.borderColor =
-                "rgba(201,169,110,0.55)";
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLElement).style.backgroundColor =
-                "rgba(201,169,110,0.12)";
-              (e.currentTarget as HTMLElement).style.borderColor =
-                "rgba(201,169,110,0.3)";
-            }}
-            data-testid={`button-store-route-${store.id}`}
-          >
-            <Navigation2 className="w-3 h-3" />
-            Cardápio Online
-          </a>
-
-          <a
-            href={store.mapsRoute}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 text-xs font-medium px-4 py-2 rounded-full transition-all duration-200"
-            style={{
-              backgroundColor: "rgba(201,169,110,0.12)",
-              color: "#c9a96e",
-              border: "1px solid rgba(201,169,110,0.3)",
-            }}
-            onMouseEnter={(e) => {
-              (e.currentTarget as HTMLElement).style.backgroundColor =
-                "rgba(201,169,110,0.22)";
-              (e.currentTarget as HTMLElement).style.borderColor =
-                "rgba(201,169,110,0.55)";
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLElement).style.backgroundColor =
-                "rgba(201,169,110,0.12)";
-              (e.currentTarget as HTMLElement).style.borderColor =
-                "rgba(201,169,110,0.3)";
-            }}
-            data-testid={`button-store-route-${store.id}`}
-          >
-            <Navigation2 className="w-3 h-3" />
-            Ver rota
-          </a>
-        </div>
+      <div className="space-y-2 text-sm text-white/75">
+        <p className="flex items-start gap-2.5">
+          <MapPin className="mt-0.5 h-4 w-4 flex-shrink-0 text-gold" />
+          <span>
+            {store.address}
+            <br />
+            {store.neighborhood}
+          </span>
+        </p>
+        <p className="flex items-center gap-2.5 tabular-nums">
+          <Clock className="h-4 w-4 flex-shrink-0 text-gold" />
+          {store.openTime} às {store.closeTime}
+        </p>
       </div>
 
-      {/* Bottom gold line */}
-      <div
-        className="h-px w-full"
-        style={{
-          background:
-            "linear-gradient(90deg, transparent, rgba(201,169,110,0.2), transparent)",
-        }}
-      />
-    </motion.div>
+      <div className="mt-auto flex flex-wrap gap-3">
+        <a
+          href={store.onlineMenu}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Cardápio online da loja ${shortName}`}
+          className={storeButton}
+          data-testid={`button-store-menu-${store.id}`}
+        >
+          <BookOpen className="h-4 w-4" />
+          Cardápio Online
+        </a>
+        <a
+          href={store.mapsRoute}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Ver rota até a loja ${shortName}`}
+          className={storeButton}
+          data-testid={`button-store-route-${store.id}`}
+        >
+          <Navigation2 className="h-4 w-4" />
+          Ver rota
+        </a>
+      </div>
+    </div>
   );
 }
 
-function CompactCollectionCard({
-  collection,
-  index,
-}: {
-  collection: any;
-  index: number;
-}) {
-  const isDark = collection.theme === "dark";
+function CollectionCard({ collection }: { collection: any }) {
   return (
-    <Link href={`/collection/${collection.id}`}>
-      <motion.div
-        className="relative overflow-hidden rounded-2xl cursor-pointer group"
-        style={{ height: 320 }}
-        initial={{ opacity: 0, y: 20 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        viewport={{ once: true }}
-        transition={{ duration: 0.5, delay: (index % 3) * 0.08 }}
-      >
-        {/* Image */}
-        {collection.image ? (
-          <img
-            src={collection.image}
-            alt={collection.title}
-            className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-          />
-        ) : (
-          <div className="w-full h-full bg-gray-100 flex items-center justify-center">
-            <Package className="w-10 h-10 text-gray-300" />
-          </div>
-        )}
-
-        {/* Overlay */}
-        <div
-          className="absolute inset-0 transition-opacity duration-500"
-          style={{
-            background: isDark
-              ? "linear-gradient(to top, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.3) 50%, transparent 100%)"
-              : "linear-gradient(to top, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0.2) 50%, transparent 100%)",
-          }}
+    <Link
+      href={`/collection/${collection.id}`}
+      className="group relative block h-64 overflow-hidden rounded-xl bg-card md:h-80"
+    >
+      {collection.image ? (
+        <img
+          src={collection.image}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
         />
-
-        {/* Badge "Novo" */}
-        {collection.isNewArrival && (
-          <span
-            className="absolute top-4 left-4 text-[10px] px-2.5 py-1 rounded-full uppercase tracking-widest font-medium"
-            style={{
-              backgroundColor: "rgba(139,26,26,0.85)",
-              color: "#ffbbbb",
-              border: "1px solid rgba(139,26,26,0.6)",
-            }}
-          >
-            Novo
-          </span>
-        )}
-
-        {/* Text */}
-        <div className="absolute bottom-0 left-0 right-0 p-5">
-          <h3 className="font-serif text-white text-xl md:text-2xl leading-tight mb-1 drop-shadow">
-            {collection.title}
-          </h3>
-          {collection.description && (
-            <p className="text-xs text-white/65 leading-relaxed line-clamp-2 mb-3">
-              {collection.description}
-            </p>
-          )}
-          <div
-            className="flex items-center gap-2 text-xs uppercase tracking-widest transition-all duration-300 group-hover:gap-3"
-            style={{ color: "#c9a96e" }}
-          >
-            <span>Explorar</span>
-            <ArrowRight className="w-3 h-3" />
-          </div>
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <Package className="h-10 w-10 text-gold/40" />
         </div>
-      </motion.div>
+      )}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent" />
+
+      {collection.isNewArrival && (
+        <span className="absolute left-4 top-4 rounded-full bg-wine px-2.5 py-1 text-[11px] font-semibold text-white">
+          Novo
+        </span>
+      )}
+
+      <div className="absolute inset-x-0 bottom-0 p-5">
+        <h3 className="mb-1 font-serif text-xl leading-tight text-white md:text-2xl">
+          {collection.title}
+        </h3>
+        {collection.description && (
+          <p className="mb-3 line-clamp-2 text-sm leading-relaxed text-white/75">
+            {collection.description}
+          </p>
+        )}
+        <span className="flex items-center gap-2 text-sm text-gold">
+          Explorar
+          <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
+        </span>
+      </div>
     </Link>
   );
 }
 
 function KitDeck({ kitsData }: { kitsData: { kit: any; items: any[] }[] }) {
   const [current, setCurrent] = useState(0);
+  const reducedMotion = useReducedMotion();
   const n = kitsData.length;
   const x = useMotionValue(0);
   const rotation = useTransform(x, [-220, 220], [-14, 14]);
@@ -380,6 +236,11 @@ function KitDeck({ kitsData }: { kitsData: { kit: any; items: any[] }[] }) {
     }).format(Number(v));
 
   const flyOff = (dir: 1 | -1, next: number) => {
+    if (reducedMotion) {
+      x.set(0);
+      setCurrent(next);
+      return;
+    }
     animateValue(x, dir * 550, { duration: 0.32, ease: "easeIn" }).then(() => {
       x.set(0);
       setCurrent(next);
@@ -387,7 +248,7 @@ function KitDeck({ kitsData }: { kitsData: { kit: any; items: any[] }[] }) {
   };
 
   const handleDragEnd = (_: any, info: any) => {
-    if (Math.abs(info.offset.x) > 90) {
+    if (n > 1 && Math.abs(info.offset.x) > 90) {
       flyOff(info.offset.x > 0 ? 1 : -1, (current + 1) % n);
     } else {
       animateValue(x, 0, {
@@ -400,250 +261,118 @@ function KitDeck({ kitsData }: { kitsData: { kit: any; items: any[] }[] }) {
 
   if (n === 0) return null;
 
-  const { kit, items } = kitsData[current];
+  const { kit, items } = kitsData[current] ?? kitsData[0];
   const nextKit = kitsData[(current + 1) % n].kit;
 
   return (
-    <div className="w-full max-w-[330px] mx-auto">
-      <div className="relative" style={{ height: 380 }}>
-        {/* 3rd card (back) */}
+    <div className="mx-auto w-full max-w-[330px]">
+      <div className="relative h-[400px]">
         {n > 2 && (
-          <div
-            className="absolute inset-0 rounded-2xl"
-            style={{
-              transform: "rotate(6deg) scale(0.87) translateY(8px)",
-              backgroundColor: "rgba(139,26,26,0.18)",
-              border: "1px solid rgba(139,26,26,0.28)",
-            }}
-          />
+          <div className="absolute inset-0 translate-y-2 rotate-6 scale-[0.87] rounded-xl border border-wine/40 bg-wine/25" />
         )}
-
-        {/* 2nd card — shows next kit image as hint */}
         {n > 1 && (
-          <div
-            className="absolute inset-0 rounded-2xl overflow-hidden"
-            style={{
-              transform: "rotate(-3.5deg) scale(0.93) translateY(4px)",
-              backgroundColor: "#0f0f0f",
-              border: "1px solid rgba(201,169,110,0.18)",
-            }}
-          >
+          <div className="absolute inset-0 translate-y-1 -rotate-[3.5deg] scale-[0.93] overflow-hidden rounded-xl border border-gold/20 bg-card">
             {nextKit.image && (
               <img
                 src={nextKit.image}
                 alt=""
-                className="w-full h-full object-cover opacity-15"
+                loading="lazy"
+                className="h-full w-full object-cover opacity-15"
                 draggable={false}
               />
             )}
           </div>
         )}
 
-        {/* Top card — draggable, keyed for enter animation */}
         <motion.div
           key={current}
-          drag="x"
+          drag={n > 1 ? "x" : false}
           dragConstraints={{ left: 0, right: 0 }}
           dragElastic={0.85}
           onDragEnd={handleDragEnd}
           initial={{ scale: 0.93, opacity: 0, y: 12 }}
           animate={{ scale: 1, opacity: 1, y: 0 }}
           transition={{ type: "spring", stiffness: 320, damping: 28 }}
-          style={{
-            x,
-            rotate: rotation,
-            zIndex: 20,
-            position: "absolute",
-            inset: 0,
-          }}
-          className="rounded-2xl overflow-hidden cursor-grab active:cursor-grabbing flex flex-col"
+          style={{ x, rotate: rotation }}
+          className={`absolute inset-0 z-20 flex flex-col overflow-hidden rounded-xl border border-gold/30 bg-[#111] ${n > 1 ? "cursor-grab active:cursor-grabbing" : ""}`}
         >
-          {/* Background */}
-          <div
-            className="absolute inset-0"
-            style={{
-              backgroundColor: "#111111",
-              border: "1px solid rgba(201,169,110,0.3)",
-            }}
-          />
-
-          {/* Image band */}
-          <div
-            className="relative flex-shrink-0 overflow-hidden"
-            style={{ height: 140 }}
-          >
+          <div className="relative h-48 flex-shrink-0 overflow-hidden">
             {kit.image ? (
               <img
                 src={kit.image}
-                alt={kit.name}
-                className="w-full h-full object-cover"
+                alt=""
+                loading="lazy"
+                className="h-full w-full object-cover"
                 draggable={false}
               />
             ) : (
-              <div
-                className="w-full h-full flex items-center justify-center"
-                style={{ backgroundColor: "rgba(201,169,110,0.06)" }}
-              >
-                <Gift
-                  className="w-10 h-10 opacity-20"
-                  style={{ color: "#c9a96e" }}
-                />
+              <div className="flex h-full w-full items-center justify-center bg-gold/5">
+                <Gift className="h-10 w-10 text-gold/40" />
               </div>
             )}
-            <div
-              className="absolute inset-0"
-              style={{
-                background:
-                  "linear-gradient(to bottom, rgba(0,0,0,0.15) 0%, rgba(17,17,17,0.75) 100%)",
-              }}
-            />
-            <span
-              className="absolute top-3 left-3 text-[9px] px-2.5 py-0.5 rounded-full uppercase tracking-widest font-medium"
-              style={{
-                backgroundColor: "rgba(201,169,110,0.18)",
-                color: "#c9a96e",
-                border: "1px solid rgba(201,169,110,0.35)",
-              }}
-            >
-              Kit Premium
-            </span>
-            <span
-              className="absolute top-3 right-3 text-[9px] px-2.5 py-0.5 rounded-full font-medium"
-              style={{
-                backgroundColor: "rgba(139,26,26,0.45)",
-                color: "#ffbbbb",
-                border: "1px solid rgba(139,26,26,0.5)",
-              }}
-            >
-              +18
-            </span>
-            {/* Kit name over image */}
-            <div className="absolute bottom-0 left-0 right-0 p-4">
-              <h3 className="font-serif text-white text-lg leading-tight drop-shadow-lg">
-                {kit.name}
-              </h3>
-            </div>
           </div>
 
-          {/* Card body */}
-          <div className="relative flex flex-col flex-1 p-4 gap-3 z-10">
-            {/* Description */}
+          <div className="flex flex-1 flex-col gap-2 p-5">
+            <h3 className="line-clamp-2 font-serif text-xl leading-tight text-white">
+              {kit.name}
+            </h3>
             {kit.description && (
-              <p
-                className="text-[11px] leading-relaxed line-clamp-2"
-                style={{ color: "rgba(255,255,255,0.45)" }}
-              >
+              <p className="line-clamp-2 text-sm leading-relaxed text-white/70">
                 {kit.description}
               </p>
             )}
-
-            {/* Products */}
             {items.length > 0 && (
-              <div className="flex-1">
-                <p
-                  className="text-[9px] uppercase tracking-[0.3em] mb-2"
-                  style={{ color: "rgba(201,169,110,0.55)" }}
-                >
-                  Inclui
-                </p>
-                <div className="space-y-1.5">
-                  {items.slice(0, 3).map((item: any, i: number) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <div
-                        className="w-1 h-1 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: "#c9a96e", opacity: 0.7 }}
-                      />
-                      <span
-                        className="text-xs truncate"
-                        style={{ color: "rgba(255,255,255,0.6)" }}
-                      >
-                        {item.product?.name ?? item.name ?? "Produto"}
-                      </span>
-                      {item.quantity > 1 && (
-                        <span
-                          className="text-[10px] ml-auto flex-shrink-0"
-                          style={{ color: "rgba(255,255,255,0.3)" }}
-                        >
-                          ×{item.quantity}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                  {items.length > 3 && (
-                    <p
-                      className="text-[11px] pl-3"
-                      style={{ color: "rgba(255,255,255,0.25)" }}
-                    >
-                      + {items.length - 3} itens
-                    </p>
-                  )}
-                </div>
-              </div>
+              <p className="line-clamp-1 text-sm text-white/70">
+                Inclui{" "}
+                {items
+                  .map((item: any) => item.product?.name ?? item.name)
+                  .filter(Boolean)
+                  .join(", ")}
+              </p>
             )}
 
-            {/* Price row */}
-            <div
-              className="flex items-end justify-between pt-2 mt-auto"
-              style={{ borderTop: "1px solid rgba(201,169,110,0.1)" }}
-            >
-              <div>
-                {kit.promotionPrice && (
-                  <p
-                    className="text-xs line-through"
-                    style={{ color: "rgba(255,255,255,0.25)" }}
-                  >
-                    {formatPrice(kit.price)}
-                  </p>
-                )}
-                <p className="text-xl font-serif" style={{ color: "#c9a96e" }}>
-                  {formatPrice(kit.promotionPrice ?? kit.price)}
-                </p>
-              </div>
-              <p
-                className="text-[10px] uppercase tracking-widest"
-                style={{ color: "rgba(255,255,255,0.2)" }}
-              >
-                Arraste →
+            <div className="mt-auto flex items-baseline gap-2 border-t border-gold/15 pt-3 tabular-nums">
+              <p className="font-serif text-2xl text-gold">
+                {formatPrice(kit.promotionPrice ?? kit.price)}
               </p>
+              {kit.promotionPrice && (
+                <p className="text-sm text-white/60 line-through">
+                  {formatPrice(kit.price)}
+                </p>
+              )}
             </div>
           </div>
         </motion.div>
       </div>
 
-      {/* Navigation */}
-      <div className="flex items-center justify-between mt-5 px-1">
-        <div className="flex gap-1.5 items-center">
-          {kitsData.map((_, i) => (
-            <button
-              key={i}
-              onClick={() => {
-                x.set(0);
-                setCurrent(i);
-              }}
-              className="rounded-full transition-all duration-300"
-              style={{
-                width: i === current ? "22px" : "6px",
-                height: "6px",
-                backgroundColor:
-                  i === current ? "#c9a96e" : "rgba(201,169,110,0.22)",
-              }}
-            />
-          ))}
-        </div>
-        {n > 1 && (
+      {n > 1 && (
+        <div className="mt-4 flex items-center justify-between">
+          <div className="-ml-2 flex items-center">
+            {kitsData.map((entry, i) => (
+              <button
+                key={entry.kit.id ?? i}
+                onClick={() => {
+                  x.set(0);
+                  setCurrent(i);
+                }}
+                aria-label={`Mostrar ${entry.kit.name}`}
+                aria-current={i === current}
+                className="group flex h-11 min-w-6 items-center justify-center px-2"
+              >
+                <span
+                  className={`block h-1.5 rounded-full transition-all duration-300 ${i === current ? "w-6 bg-gold" : "w-1.5 bg-gold/40 group-hover:bg-gold/70"}`}
+                />
+              </button>
+            ))}
+          </div>
           <button
             onClick={() => flyOff(-1, (current + 1) % n)}
-            className="flex items-center gap-1 text-[11px] uppercase tracking-widest transition-colors"
-            style={{ color: "rgba(201,169,110,0.5)" }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#c9a96e")}
-            onMouseLeave={(e) =>
-              (e.currentTarget.style.color = "rgba(201,169,110,0.5)")
-            }
+            className="flex min-h-11 items-center gap-1 text-sm text-gold transition-colors hover:text-white"
           >
-            Próximo <ChevronRight className="w-3 h-3" />
+            Próximo <ChevronRight className="h-4 w-4" />
           </button>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -665,655 +394,233 @@ function getGroupPromo(activePromotions: any[], groupId: string): any | null {
   );
 }
 
+const VALUES = [
+  {
+    icon: Award,
+    title: "Curadoria Premium",
+    desc: "Cada produto selecionado por especialistas apaixonados",
+  },
+  {
+    icon: Package,
+    title: "Embalagem Segura",
+    desc: "Produtos frágeis enviados com proteção especial",
+  },
+  {
+    icon: Gift,
+    title: "Kits & Presentes",
+    desc: "Monte combinações únicas para presentear",
+  },
+];
+
+const byOrder = (
+  a: { displayOrder?: number | null },
+  b: { displayOrder?: number | null },
+) => (a.displayOrder || 0) - (b.displayOrder || 0);
+
 export default function Home() {
   const { collections, groups, activePromotions } = useStore();
   const { data: kitsData = [] } = useKitsWithItems();
 
-  const featuredCollections = collections
-    .filter((c) => c.featured)
-    .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
-
-  const newArrivals = collections
-    .filter((c) => c.isNewArrival)
-    .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
-
-  const allCollections = [...collections].sort(
-    (a, b) => (a.displayOrder || 0) - (b.displayOrder || 0),
-  );
-
-  const heroCollections =
-    featuredCollections.length > 0 ? featuredCollections : allCollections;
+  const allCollections = [...collections].sort(byOrder);
+  const featured = allCollections.filter((c) => c.featured);
+  const newArrivals = allCollections.filter((c) => c.isNewArrival);
+  const selection = allCollections.filter((c) => (c as any).isSelection);
+  const activeGroups = groups
+    .filter((g) => g.isActive !== false)
+    .sort(byOrder);
 
   return (
-    <div style={{ backgroundColor: "#000000" }} className="text-white">
+    <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <Navigation />
 
-      {/* Hero Carousel */}
-      <HeroCarousel collections={heroCollections} />
+      <main>
+        <HeroCarousel
+          collections={featured.length > 0 ? featured : allCollections}
+        />
 
-      {/* Groups / Category Showcase */}
-      {groups.length > 0 && (
-        <section className="py-20 px-6" style={{ backgroundColor: "#000000" }}>
-          <div className="container mx-auto">
-            <div className="text-center mb-12">
-              <span
-                className="text-xs tracking-[0.4em] uppercase mb-3 block"
-                style={{ color: "#c9a96e" }}
+        {activeGroups.length > 0 && (
+          <section className="px-4 py-16 md:px-6 md:py-24">
+            <div className="container mx-auto">
+              <SectionTitle title="O Melhor em Cada Categoria" />
+              <div
+                className={`grid gap-3 md:gap-5 ${
+                  activeGroups.length === 1
+                    ? "mx-auto max-w-xs grid-cols-1"
+                    : activeGroups.length === 2
+                      ? "mx-auto max-w-2xl grid-cols-2"
+                      : activeGroups.length === 3
+                        ? "grid-cols-2 md:grid-cols-3 max-md:[&>:first-child]:col-span-2 max-md:[&>:first-child]:aspect-[3/2]"
+                        : activeGroups.length % 3 === 0
+                          ? "grid-cols-2 md:grid-cols-3 md:[&>*]:aspect-square"
+                          : "grid-cols-2 lg:grid-cols-4"
+                }`}
               >
-                Nossas Categorias
-              </span>
-              <h2 className="text-4xl md:text-5xl font-serif">
-                O Melhor em Cada Categoria
-              </h2>
-            </div>
-            <div
-              className={`grid gap-4 ${groups.length === 1 ? "grid-cols-1 max-w-xs mx-auto" : groups.length === 2 ? "grid-cols-2 max-w-md mx-auto" : "grid-cols-2 md:grid-cols-3 lg:grid-cols-4"}`}
-            >
-              {groups
-                .filter((g) => g.isActive !== false)
-                .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0))
-                .map((group) => {
+                {activeGroups.map((group) => {
                   const promo = getGroupPromo(activePromotions, group.id);
                   return (
-                    <Link key={group.id} href={`/grupo/${group.id}`}>
-                      <div
-                        className="relative overflow-hidden rounded-2xl cursor-pointer group transition-transform duration-300 hover:scale-[1.02]"
-                        style={{
-                          aspectRatio: "3/4",
-                          backgroundColor: "rgba(255,255,255,0.04)",
-                          border: "1px solid rgba(201,169,110,0.15)",
-                        }}
-                      >
-                        {group.image ? (
-                          <img
-                            src={group.image}
-                            alt={group.name}
-                            className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center">
-                            <Package
-                              className="w-12 h-12 opacity-30"
-                              style={{ color: "#c9a96e" }}
-                            />
-                          </div>
-                        )}
-
-                        {/* Promo badge */}
-                        {promo && (
-                          <div
-                            className="absolute top-3 left-3 flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wider"
-                            style={{
-                              backgroundColor: "rgba(139,26,26,0.88)",
-                              color: "#ffbbbb",
-                              border: "1px solid rgba(139,26,26,0.65)",
-                            }}
-                          >
-                            <Zap className="w-2.5 h-2.5" />
-                            {promoLabel(promo)}
-                          </div>
-                        )}
-
-                        <div
-                          className="absolute inset-0 flex flex-col justify-end p-5"
-                          style={{
-                            background:
-                              "linear-gradient(to top, rgba(0,0,0,0.95) 0%, transparent 60%)",
-                          }}
-                        >
-                          <h3 className="font-serif text-xl text-white">
-                            {group.name}
-                          </h3>
-                          {group.description && (
-                            <p className="text-sm mt-1 opacity-70 line-clamp-2">
-                              {group.description}
-                            </p>
-                          )}
-                          <span
-                            className="text-xs mt-3 tracking-widest uppercase transition-colors"
-                            style={{ color: "#c9a96e" }}
-                          >
-                            Explorar →
-                          </span>
+                    <Link
+                      key={group.id}
+                      href={`/grupo/${group.id}`}
+                      className="group relative block aspect-[3/4] overflow-hidden rounded-xl border border-gold/20 bg-card"
+                    >
+                      {group.image ? (
+                        <img
+                          src={group.image}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="absolute inset-0 flex items-center justify-center">
+                          <Package className="h-12 w-12 text-gold/40" />
                         </div>
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black via-black/50 via-35% to-transparent to-70%" />
+
+                      {promo && (
+                        <span className="absolute left-3 top-3 flex items-center gap-1 rounded-full bg-wine px-2.5 py-1 text-[11px] font-semibold text-white">
+                          <Zap className="h-3 w-3" />
+                          {promoLabel(promo)}
+                        </span>
+                      )}
+
+                      <div className="absolute inset-x-0 bottom-0 p-4 md:p-6">
+                        <h3 className="font-serif text-xl leading-tight text-white md:text-3xl">
+                          {group.name}
+                        </h3>
+                        {group.description && (
+                          <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-white/75 md:text-sm">
+                            {group.description}
+                          </p>
+                        )}
+                        <span className="mt-3 flex items-center gap-2 text-sm text-gold">
+                          Explorar
+                          <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
+                        </span>
                       </div>
                     </Link>
                   );
                 })}
+              </div>
             </div>
-          </div>
-        </section>
-      )}
+          </section>
+        )}
 
-      {/* Kits & Presentes Banner */}
-      <section
-        className="relative overflow-hidden"
-        style={{ backgroundColor: "#000000" }}
-      >
-        {/* Background texture */}
-        <div
-          className="absolute inset-0 opacity-10 pointer-events-none"
-          style={{
-            background:
-              "radial-gradient(ellipse at 80% 50%, #8b1a1a 0%, transparent 55%), radial-gradient(ellipse at 20% 50%, #c9a96e 0%, transparent 50%)",
-          }}
-        />
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            backgroundImage:
-              "repeating-linear-gradient(45deg, transparent, transparent 60px, rgba(201,169,110,0.03) 60px, rgba(201,169,110,0.03) 61px)",
-          }}
-        />
-
-        <div className="container mx-auto px-6 py-20 relative z-10">
-          <div className="flex flex-col md:flex-row items-center gap-12 md:gap-16 max-w-5xl mx-auto">
-            {/* Left: text */}
-            <motion.div
-              className="flex-1 text-center md:text-left"
-              initial={{ opacity: 0, x: -40 }}
-              whileInView={{ opacity: 1, x: 0 }}
-              viewport={{ once: true }}
-              transition={{ duration: 0.7, ease: "easeOut" }}
-            >
-              <span
-                className="text-xs tracking-[0.45em] uppercase mb-4 block font-medium"
-                style={{ color: "#c9a96e" }}
-              >
-                Presenteie com Elegância
-              </span>
-              <h2 className="text-4xl md:text-6xl font-serif text-white leading-tight mb-5">
-                Kits &<br />
-                Presentes
-              </h2>
-              <p className="text-gray-400 text-base md:text-lg leading-relaxed mb-8 max-w-sm md:max-w-none">
-                Combinações exclusivas para tornar cada ocasião especial —
-                churrasco, celebrações ou simplesmente uma noite memorável.
-                {kitsData.length > 0 && (
-                  <span
-                    className="block mt-2 text-sm"
-                    style={{ color: "rgba(201,169,110,0.7)" }}
-                  >
-                    {kitsData.length} kit{kitsData.length > 1 ? "s" : ""}{" "}
-                    disponíve{kitsData.length > 1 ? "is" : "l"}
-                  </span>
-                )}
-              </p>
-              <Link href="/kits">
-                <button
-                  className="inline-flex items-center gap-3 px-8 py-4 text-sm tracking-widest uppercase font-medium transition-all duration-300 hover:gap-5 hover:shadow-2xl"
-                  style={{
-                    backgroundColor: "#c9a96e",
-                    color: "#000000",
-                  }}
-                  onMouseEnter={(e) => {
-                    (
-                      e.currentTarget as HTMLButtonElement
-                    ).style.backgroundColor = "#b8955a";
-                  }}
-                  onMouseLeave={(e) => {
-                    (
-                      e.currentTarget as HTMLButtonElement
-                    ).style.backgroundColor = "#c9a96e";
-                  }}
+        <section
+          className="relative overflow-hidden border-y border-gold/15"
+          style={{ backgroundImage: DIAGONAL_TEXTURE }}
+        >
+          <div className="container mx-auto px-6 py-16 md:py-24">
+            <div className="mx-auto flex max-w-5xl flex-col items-center gap-14 md:flex-row md:gap-16">
+              <div className="flex-1 text-center md:text-left">
+                <p className="mb-3 font-serif text-lg italic text-gold">
+                  Presenteie com Elegância
+                </p>
+                <h2 className="mb-5 font-serif text-4xl leading-tight text-white md:text-6xl">
+                  Kits &<br />
+                  Presentes
+                </h2>
+                <p className="mx-auto mb-8 max-w-md text-base leading-relaxed text-white/75 md:mx-0 md:text-lg">
+                  Combinações exclusivas para tornar cada ocasião especial:
+                  churrasco, celebrações ou simplesmente uma noite memorável.
+                  {kitsData.length > 0 && (
+                    <span className="mt-2 block text-sm text-gold">
+                      {kitsData.length} kit{kitsData.length > 1 ? "s" : ""}{" "}
+                      disponíve{kitsData.length > 1 ? "is" : "l"}
+                    </span>
+                  )}
+                </p>
+                <Link
+                  href="/kits"
+                  className="group inline-flex min-h-12 items-center gap-3 rounded-lg bg-gold px-8 text-sm font-semibold uppercase tracking-widest text-black transition-colors hover:bg-[#d9bd88]"
                   data-testid="button-kits-banner"
                 >
                   Ver Kits
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </Link>
-            </motion.div>
-
-            {/* Right: dynamic KitDeck */}
-            <motion.div
-              className="flex-1 w-full flex justify-center"
-              initial={{ opacity: 0, x: 40 }}
-              whileInView={{ opacity: 1, x: 0 }}
-              viewport={{ once: true }}
-              transition={{ duration: 0.7, delay: 0.15, ease: "easeOut" }}
-            >
-              <KitDeck kitsData={kitsData} />
-            </motion.div>
-          </div>
-        </div>
-
-        {/* Bottom border */}
-        <div
-          className="absolute bottom-0 left-0 right-0 h-px"
-          style={{
-            background:
-              "linear-gradient(90deg, transparent, rgba(201,169,110,0.4), transparent)",
-          }}
-        />
-      </section>
-
-      {/* Novidades — dark section */}
-      {allCollections.length > 0 && newArrivals.length > 0 && (
-        <section
-          className="relative overflow-hidden"
-          style={{ backgroundColor: "#000000" }}
-        >
-          {/* Subtle radial glow */}
-          <div
-            className="absolute inset-0 pointer-events-none opacity-[0.06]"
-            style={{
-              background:
-                "radial-gradient(ellipse at 50% 0%, #c9a96e 0%, transparent 65%)",
-            }}
-          />
-          <div className="relative z-10 px-4 md:px-8 py-16">
-            <div className="text-center mb-10">
-              <span
-                className="text-xs uppercase tracking-[0.4em] mb-3 block"
-                style={{ color: "#8b1a1a" }}
-              >
-                Chegadas Recentes
-              </span>
-              <h2 className="text-3xl md:text-5xl font-serif text-white">
-                Novidades
-              </h2>
-            </div>
-            <div className="container mx-auto">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {newArrivals.map((collection, i) => (
-                  <CompactCollectionCard
-                    key={`new-${collection.id}`}
-                    collection={collection}
-                    index={i}
-                  />
-                ))}
+                  <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
+                </Link>
               </div>
-            </div>
-          </div>
-          <div
-            className="h-px"
-            style={{
-              background:
-                "linear-gradient(90deg, transparent, rgba(201,169,110,0.25), transparent)",
-            }}
-          />
-        </section>
-      )}
 
-      {/* Nossa Seleção — dark section matching Kits palette */}
-      {allCollections.filter((c) => (c as any).isSelection).length > 0 && (
-        <section
-          className="relative overflow-hidden"
-          style={{ backgroundColor: "#050505" }}
-        >
-          {/* Background texture lines */}
-          <div
-            className="absolute inset-0 pointer-events-none opacity-[0.04]"
-            style={{
-              backgroundImage:
-                "repeating-linear-gradient(45deg, transparent, transparent 60px, #c9a96e 60px, #c9a96e 61px)",
-            }}
-          />
-          {/* Subtle bordeaux glow bottom-left */}
-          <div
-            className="absolute inset-0 pointer-events-none opacity-[0.07]"
-            style={{
-              background:
-                "radial-gradient(ellipse at 10% 100%, #8b1a1a 0%, transparent 55%)",
-            }}
-          />
-
-          <div className="relative z-10 px-4 md:px-8 py-20">
-            {/* Section header */}
-            <div className="text-center mb-12">
-              <span
-                className="text-xs uppercase tracking-[0.5em] mb-4 block font-medium"
-                style={{ color: "#c9a96e" }}
-              >
-                Descubra
-              </span>
-              <h2 className="text-4xl md:text-6xl font-serif text-white mb-3">
-                Nossa Seleção
-              </h2>
-              {/* Gold ornament line */}
-              <div className="flex items-center justify-center gap-4 mt-5">
-                <div
-                  className="h-px w-16"
-                  style={{
-                    background:
-                      "linear-gradient(90deg, transparent, rgba(201,169,110,0.5))",
-                  }}
-                />
-                <div
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: "#c9a96e", opacity: 0.6 }}
-                />
-                <div
-                  className="h-px w-16"
-                  style={{
-                    background:
-                      "linear-gradient(90deg, rgba(201,169,110,0.5), transparent)",
-                  }}
-                />
-              </div>
-            </div>
-
-            <div className="container mx-auto">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                {allCollections
-                  .filter((c) => (c as any).isSelection)
-                  .map((collection, i) => (
-                    <CompactCollectionCard
-                      key={`sel-${collection.id}`}
-                      collection={collection}
-                      index={i}
-                    />
-                  ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Bottom border */}
-          <div
-            className="h-px"
-            style={{
-              background:
-                "linear-gradient(90deg, transparent, rgba(201,169,110,0.3), transparent)",
-            }}
-          />
-        </section>
-      )}
-
-      {/* Value Propositions */}
-      <section className="py-20 px-6" style={{ backgroundColor: "#000000" }}>
-        <div className="container mx-auto">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8 max-w-4xl mx-auto">
-            {[
-              {
-                icon: Package,
-                title: "Curadoria Premium",
-                desc: "Cada produto selecionado por especialistas apaixonados",
-              },
-              {
-                icon: Package,
-                title: "Embalagem Segura",
-                desc: "Produtos frágeis enviados com proteção especial",
-              },
-              {
-                icon: Gift,
-                title: "Kits & Presentes",
-                desc: "Monte combinações únicas para presentear",
-              },
-            ].map((item, i) => (
-              <div key={i} className="text-center group">
-                <div
-                  className="w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-5 transition-transform duration-300 group-hover:scale-110"
-                  style={{
-                    backgroundColor: "rgba(201,169,110,0.1)",
-                    border: "1px solid rgba(201,169,110,0.3)",
-                  }}
-                >
-                  <item.icon className="w-7 h-7" style={{ color: "#c9a96e" }} />
+              {kitsData.length > 0 && (
+                <div className="flex w-full flex-1 justify-center">
+                  <KitDeck kitsData={kitsData} />
                 </div>
-                <h3 className="font-serif text-lg mb-2 text-white">
-                  {item.title}
-                </h3>
-                <p className="text-sm text-gray-400">{item.desc}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Nossas Lojas Físicas */}
-      <section
-        className="relative overflow-hidden py-20 px-6"
-        style={{ backgroundColor: "#0a0a0a" }}
-      >
-        {/* Diagonal texture */}
-        <div
-          className="absolute inset-0 pointer-events-none opacity-[0.035]"
-          style={{
-            backgroundImage:
-              "repeating-linear-gradient(-45deg, transparent, transparent 40px, #c9a96e 40px, #c9a96e 41px)",
-          }}
-        />
-        {/* Radial glow top-right */}
-        <div
-          className="absolute inset-0 pointer-events-none opacity-[0.06]"
-          style={{
-            background:
-              "radial-gradient(ellipse at 90% 0%, #c9a96e 0%, transparent 55%)",
-          }}
-        />
-        {/* Top border */}
-        <div
-          className="absolute top-0 left-0 right-0 h-px"
-          style={{
-            background:
-              "linear-gradient(90deg, transparent, rgba(201,169,110,0.35), transparent)",
-          }}
-        />
-
-        <div className="container mx-auto max-w-3xl relative z-10">
-          <motion.div
-            className="text-center mb-14"
-            initial={{ opacity: 0, y: 12 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ duration: 0.5 }}
-          >
-            <p
-              className="text-xs uppercase tracking-[0.5em] mb-4 font-medium"
-              style={{ color: "#c9a96e" }}
-            >
-              Venha nos visitar
-            </p>
-            <h2 className="text-4xl md:text-5xl font-serif text-white mb-4">
-              Nossas Lojas
-            </h2>
-            {/* Ornament */}
-            <div className="flex items-center justify-center gap-4 mb-4">
-              <div
-                className="h-px w-12"
-                style={{
-                  background:
-                    "linear-gradient(90deg, transparent, rgba(201,169,110,0.5))",
-                }}
-              />
-              <div
-                className="w-1.5 h-1.5 rounded-full"
-                style={{ backgroundColor: "#c9a96e", opacity: 0.6 }}
-              />
-              <div
-                className="h-px w-12"
-                style={{
-                  background:
-                    "linear-gradient(90deg, rgba(201,169,110,0.5), transparent)",
-                }}
-              />
+              )}
             </div>
-            <p className="text-sm" style={{ color: "rgba(255,255,255,0.4)" }}>
-              Duas unidades em Juiz de Fora — sempre gelado, sempre premium
-            </p>
-          </motion.div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {PHYSICAL_STORES.map((store, i) => (
-              <PhysicalStoreCard key={store.id} store={store} index={i} />
-            ))}
           </div>
-        </div>
+        </section>
 
-        {/* Bottom border */}
-        <div
-          className="absolute bottom-0 left-0 right-0 h-px"
-          style={{
-            background:
-              "linear-gradient(90deg, transparent, rgba(201,169,110,0.25), transparent)",
-          }}
-        />
-      </section>
-
-      {/* Age Warning Banner */}
-      <div
-        className="py-4 px-6 text-center text-xs text-gray-500"
-        style={{ backgroundColor: "#111111" }}
-      >
-        <div className="flex items-center justify-center gap-2">
-          <Shield
-            className="w-4 h-4 flex-shrink-0"
-            style={{ color: "#c9a96e" }}
-          />
-          <span>{storeConfig.footer.ageWarning}</span>
-        </div>
-      </div>
-
-      {/* Footer */}
-      <footer
-        style={{
-          backgroundColor: "#000000",
-          borderTop: "1px solid rgba(201,169,110,0.15)",
-        }}
-        className="py-16 px-6"
-      >
-        <div className="container mx-auto">
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-10 mb-12">
-            {/* Brand */}
-            <div className="md:col-span-2">
-              <div className="mb-4">
-                <img
-                  src={logoImg}
-                  alt={storeConfig.name}
-                  className="h-16 w-auto object-contain"
-                />
-              </div>
-              <p className="text-gray-400 text-sm leading-relaxed max-w-xs mb-5">
-                {storeConfig.description}
-              </p>
-              <div className="flex gap-4">
-                {storeConfig.social.instagram && (
-                  <a
-                    href={storeConfig.social.instagram}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-gray-500 hover:text-white transition-colors"
-                  >
-                    <Instagram className="w-5 h-5" />
-                  </a>
-                )}
-                {storeConfig.social.facebook && (
-                  <a
-                    href={storeConfig.social.facebook}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-gray-500 hover:text-white transition-colors"
-                  >
-                    <Facebook className="w-5 h-5" />
-                  </a>
-                )}
-              </div>
-            </div>
-
-            {/* Links */}
-            <div>
-              <h4
-                className="text-xs uppercase tracking-widest mb-4"
-                style={{ color: "#c9a96e" }}
+        {newArrivals.length > 0 && (
+          <section className="px-4 pt-16 md:px-6 md:pt-24">
+            <div className="container mx-auto">
+              <SectionTitle title="Novidades" />
+              <div
+                className={`grid grid-cols-1 gap-4 md:gap-5 ${newArrivals.length > 1 ? "md:grid-cols-2" : ""}`}
               >
-                Navegação
-              </h4>
-              <ul className="space-y-2 text-sm text-gray-400">
-                {[
-                  { label: "Início", href: "/" },
-                  { label: "Loja", href: "/shop" },
-                  { label: "Sobre Nós", href: "/about" },
-                  { label: "Kits & Presentes", href: "/kits" },
-                  { label: "Políticas", href: "/politicas" },
-                  { label: "Contato", href: "/contact" },
-                ].map((link) => (
-                  <li key={link.href}>
-                    <Link href={link.href}>
-                      <span className="cursor-pointer hover:text-white transition-colors">
-                        {link.label}
-                      </span>
-                    </Link>
-                  </li>
+                {newArrivals.map((collection) => (
+                  <CollectionCard key={collection.id} collection={collection} />
                 ))}
-              </ul>
+              </div>
             </div>
+          </section>
+        )}
 
-            {/* Contact */}
-            <div>
-              <h4
-                className="text-xs uppercase tracking-widest mb-4"
-                style={{ color: "#c9a96e" }}
+        {selection.length > 0 && (
+          <section className="px-4 pt-16 md:px-6 md:pt-24">
+            <div className="container mx-auto">
+              <SectionTitle title="Nossa Seleção" />
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5 lg:grid-cols-3">
+                {selection.map((collection) => (
+                  <CollectionCard key={collection.id} collection={collection} />
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        <section className="px-6 py-16 md:py-24" aria-label="Por que comprar aqui">
+          <ul className="container mx-auto grid max-w-4xl grid-cols-1 gap-7 md:grid-cols-3 md:gap-8">
+            {VALUES.map((item) => (
+              <li
+                key={item.title}
+                className="flex items-start gap-4 md:flex-col md:items-center md:text-center"
               >
-                Contato
-              </h4>
-              <ul className="space-y-3 text-sm text-gray-400">
-                <li className="flex items-start gap-2">
-                  <MapPin
-                    className="w-4 h-4 flex-shrink-0 mt-0.5"
-                    style={{ color: "#c9a96e" }}
-                  />
-                  <span>
-                    {storeConfig.address.street}, {storeConfig.address.city} -{" "}
-                    {storeConfig.address.state}
-                  </span>
-                </li>
-                <li className="flex items-center gap-2">
-                  <Phone
-                    className="w-4 h-4 flex-shrink-0"
-                    style={{ color: "#c9a96e" }}
-                  />
-                  <a
-                    href={`https://wa.me/${storeConfig.contact.phoneClean}`}
-                    className="hover:text-white transition-colors"
-                  >
-                    {storeConfig.contact.phone}
-                  </a>
-                </li>
-                <li className="flex items-center gap-2">
-                  <Mail
-                    className="w-4 h-4 flex-shrink-0"
-                    style={{ color: "#c9a96e" }}
-                  />
-                  <a
-                    href={`mailto:${storeConfig.contact.email}`}
-                    className="hover:text-white transition-colors"
-                  >
-                    {storeConfig.contact.email}
-                  </a>
-                </li>
-                <li className="flex items-center gap-2">
-                  <Clock
-                    className="w-4 h-4 flex-shrink-0"
-                    style={{ color: "#c9a96e" }}
-                  />
-                  <span>{storeConfig.contact.hours}</span>
-                </li>
-              </ul>
+                <span className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-full border border-gold/30 bg-gold/10">
+                  <item.icon className="h-6 w-6 text-gold" />
+                </span>
+                <div>
+                  <h3 className="mb-1 font-serif text-lg text-white">
+                    {item.title}
+                  </h3>
+                  <p className="text-sm leading-relaxed text-white/70">
+                    {item.desc}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section
+          className="border-t border-gold/15 bg-[#0a0a0a] px-4 py-16 md:px-6 md:py-24"
+          style={{ backgroundImage: DIAGONAL_TEXTURE }}
+        >
+          <div className="container mx-auto max-w-4xl">
+            <SectionTitle title="Nossas Lojas">
+              <p className="mt-4 text-sm text-white/70">
+                Duas unidades em Juiz de Fora, sempre gelado, sempre premium
+              </p>
+            </SectionTitle>
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              {PHYSICAL_STORES.map((store) => (
+                <PhysicalStoreCard key={store.id} store={store} />
+              ))}
             </div>
           </div>
+        </section>
+      </main>
 
-          <div
-            className="pt-8 flex flex-col md:flex-row justify-between items-center gap-4 text-xs text-gray-600"
-            style={{ borderTop: "1px solid rgba(255,255,255,0.08)" }}
-          >
-            <p>
-              © {new Date().getFullYear()} {storeConfig.name}.{" "}
-              {storeConfig.footer.copyright}
-            </p>
-            <p>
-              Desenvolvido por{" "}
-              <a
-                href={storeConfig.footer.developer.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-gray-400 transition-colors underline"
-              >
-                {storeConfig.footer.developer.name}
-              </a>
-            </p>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }

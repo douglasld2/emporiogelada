@@ -84,57 +84,61 @@ export default function AccountProfile() {
     }
   };
 
-  const inputClass = "w-full border border-gray-200 rounded-sm px-3 py-2.5 text-sm focus:outline-none focus:ring-1 focus:ring-gray-400 bg-white";
-  const labelClass = "block text-xs font-medium text-gray-500 uppercase tracking-wider mb-1.5";
+  const inputClass = "h-11 w-full rounded-md border border-input bg-background px-3 text-base focus:outline-none focus:ring-1 focus:ring-ring md:text-sm";
+  const labelClass = "block text-sm font-medium mb-2";
 
   return (
     <AccountLayout>
       <div className="max-w-2xl">
         <div className="mb-8">
-          <h1 className="text-2xl font-serif font-bold text-gray-900">Meus Dados</h1>
-          <p className="text-sm text-gray-500 mt-1">Informações pessoais e fiscais para emissão de nota fiscal.</p>
+          <h1 className="text-2xl font-serif text-foreground">Meus Dados</h1>
+          <p className="text-sm text-muted-foreground mt-1">Informações pessoais e fiscais para emissão de nota fiscal.</p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">
           {/* Basic info */}
-          <div className="bg-white border border-gray-100 rounded-lg p-6 space-y-5">
-            <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wider border-b border-gray-100 pb-3">
+          <div className="bg-card border border-border rounded-lg p-5 md:p-6 space-y-5">
+            <h2 className="font-serif text-lg border-b border-border pb-3">
               Informações Básicas
             </h2>
 
             <div>
-              <label className={labelClass}>Nome completo</label>
+              <label htmlFor="profile-name" className={labelClass}>Nome completo</label>
               <input
                 data-testid="input-name"
                 type="text"
-                name="name"
+                id="profile-name"
+                  name="name"
                 value={form.name}
                 onChange={handleChange}
-                placeholder="Seu nome completo"
+                autoComplete="name"
                 className={inputClass}
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className={labelClass}>E-mail</label>
+                <label htmlFor="profile-email" className={labelClass}>E-mail</label>
                 <input
+                  id="profile-email"
                   type="email"
                   value={user?.email ?? ''}
                   disabled
-                  className={`${inputClass} bg-gray-50 text-gray-400 cursor-not-allowed`}
+                  className={`${inputClass} bg-muted text-muted-foreground cursor-not-allowed`}
                 />
-                <p className="text-[11px] text-gray-400 mt-1">E-mail não pode ser alterado</p>
+                <p className="text-xs text-muted-foreground mt-1">E-mail não pode ser alterado</p>
               </div>
               <div>
-                <label className={labelClass}>Telefone / WhatsApp</label>
+                <label htmlFor="profile-phone" className={labelClass}>Telefone / WhatsApp</label>
                 <input
                   data-testid="input-phone"
                   type="tel"
+                  id="profile-phone"
                   name="phone"
                   value={form.phone}
                   onChange={handleChange}
-                  placeholder="(11) 99999-9999"
+                  placeholder="(32) 99999-9999"
+                  autoComplete="tel"
                   className={inputClass}
                 />
               </div>
@@ -142,23 +146,24 @@ export default function AccountProfile() {
           </div>
 
           {/* Fiscal info */}
-          <div className="bg-white border border-gray-100 rounded-lg p-6 space-y-5">
-            <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wider border-b border-gray-100 pb-3">
-              Dados Fiscais — Nota Fiscal
+          <div className="bg-card border border-border rounded-lg p-5 md:p-6 space-y-5">
+            <h2 className="font-serif text-lg border-b border-border pb-3">
+              Dados para Nota Fiscal
             </h2>
 
             {/* Person type selector */}
             <div>
-              <label className={labelClass}>Tipo de pessoa</label>
-              <div className="flex gap-3">
+              <span id="person-type" className={labelClass}>Tipo de pessoa</span>
+              <div role="group" aria-labelledby="person-type" className="flex flex-col gap-3 sm:flex-row">
                 <button
                   type="button"
                   data-testid="button-person-pf"
+                  aria-pressed={form.personType === 'PF'}
                   onClick={() => setForm(f => ({ ...f, personType: 'PF' }))}
-                  className={`flex-1 py-2.5 text-sm font-medium border rounded-sm transition-colors ${
+                  className={`flex-1 min-h-11 px-3 text-sm font-medium border rounded-md transition-colors ${
                     form.personType === 'PF'
-                      ? 'bg-black text-white border-black'
-                      : 'bg-white text-gray-600 border-gray-200 hover:border-gray-400'
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'text-muted-foreground border-input hover:border-primary hover:text-foreground'
                   }`}
                 >
                   Pessoa Física (CPF)
@@ -166,11 +171,12 @@ export default function AccountProfile() {
                 <button
                   type="button"
                   data-testid="button-person-pj"
+                  aria-pressed={form.personType === 'PJ'}
                   onClick={() => setForm(f => ({ ...f, personType: 'PJ' }))}
-                  className={`flex-1 py-2.5 text-sm font-medium border rounded-sm transition-colors ${
+                  className={`flex-1 min-h-11 px-3 text-sm font-medium border rounded-md transition-colors ${
                     form.personType === 'PJ'
-                      ? 'bg-black text-white border-black'
-                      : 'bg-white text-gray-600 border-gray-200 hover:border-gray-400'
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'text-muted-foreground border-input hover:border-primary hover:text-foreground'
                   }`}
                 >
                   Pessoa Jurídica (CNPJ)
@@ -181,10 +187,11 @@ export default function AccountProfile() {
             {/* PF fields */}
             {form.personType === 'PF' && (
               <div>
-                <label className={labelClass}>CPF</label>
+                <label htmlFor="profile-cpf" className={labelClass}>CPF</label>
                 <input
                   data-testid="input-cpf"
                   type="text"
+                  id="profile-cpf"
                   name="cpf"
                   value={form.cpf}
                   onChange={handleChange}
@@ -199,11 +206,12 @@ export default function AccountProfile() {
             {form.personType === 'PJ' && (
               <div className="space-y-4">
                 <div>
-                  <label className={labelClass}>CNPJ</label>
+                  <label htmlFor="profile-cnpj" className={labelClass}>CNPJ</label>
                   <input
                     data-testid="input-cnpj"
                     type="text"
-                    name="cnpj"
+                    id="profile-cnpj"
+                  name="cnpj"
                     value={form.cnpj}
                     onChange={handleChange}
                     placeholder="00.000.000/0001-00"
@@ -212,11 +220,12 @@ export default function AccountProfile() {
                   />
                 </div>
                 <div>
-                  <label className={labelClass}>Razão Social</label>
+                  <label htmlFor="profile-razaoSocial" className={labelClass}>Razão Social</label>
                   <input
                     data-testid="input-razao-social"
                     type="text"
-                    name="razaoSocial"
+                    id="profile-razaoSocial"
+                  name="razaoSocial"
                     value={form.razaoSocial}
                     onChange={handleChange}
                     placeholder="Nome da empresa conforme CNPJ"
@@ -224,11 +233,12 @@ export default function AccountProfile() {
                   />
                 </div>
                 <div>
-                  <label className={labelClass}>Inscrição Estadual <span className="text-gray-400 normal-case font-normal">(opcional)</span></label>
+                  <label htmlFor="profile-inscricaoEstadual" className={labelClass}>Inscrição Estadual <span className="text-muted-foreground font-normal">(opcional)</span></label>
                   <input
                     data-testid="input-inscricao-estadual"
                     type="text"
-                    name="inscricaoEstadual"
+                    id="profile-inscricaoEstadual"
+                  name="inscricaoEstadual"
                     value={form.inscricaoEstadual}
                     onChange={handleChange}
                     placeholder="Ex: ISENTO ou número da IE"
@@ -238,7 +248,7 @@ export default function AccountProfile() {
               </div>
             )}
 
-            <p className="text-xs text-gray-400">
+            <p className="text-xs text-muted-foreground">
               Esses dados serão utilizados exclusivamente para emissão de nota fiscal das suas compras.
             </p>
           </div>
@@ -248,7 +258,7 @@ export default function AccountProfile() {
               data-testid="button-save-profile"
               type="submit"
               disabled={saving}
-              className="bg-black text-white px-8 py-3 text-sm font-medium uppercase tracking-widest hover:bg-gray-800 transition-colors disabled:opacity-50 rounded-sm"
+              className="bg-primary text-primary-foreground min-h-12 w-full px-8 text-sm font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50 rounded-md sm:w-auto"
             >
               {saving ? 'Salvando...' : 'Salvar Dados'}
             </button>

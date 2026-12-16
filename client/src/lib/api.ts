@@ -18,24 +18,6 @@ interface AddToCartData {
   quantity: number;
 }
 
-interface CreateOrderData {
-  items: {
-    productId: string;
-    productName: string;
-    quantity: number;
-    price: string;
-  }[];
-  shippingInfo: {
-    shippingName: string;
-    shippingEmail: string;
-    shippingAddress: string;
-    shippingCity: string;
-    shippingZip: string;
-    shippingCountry: string;
-  };
-  totalAmount: string;
-}
-
 export async function apiRequest(url: string, options?: RequestInit) {
   const response = await fetch(url, {
     ...options,
@@ -429,18 +411,3 @@ export function useOrderStats() {
   });
 }
 
-export function useCreateOrder() {
-  const queryClient = useQueryClient();
-  
-  return useMutation({
-    mutationFn: async (data: CreateOrderData) =>
-      apiRequest('/api/orders', {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['orders'] });
-      queryClient.invalidateQueries({ queryKey: ['cart'] });
-    },
-  });
-}

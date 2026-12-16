@@ -1,22 +1,24 @@
 import { ReactNode, useEffect, useState } from 'react';
 import { Link, useLocation } from 'wouter';
-import { Navigation } from '@/components/Navigation';
-import { Package, User, LifeBuoy, MapPin, LogOut, Menu, X, Gift, FileText } from 'lucide-react';
+import { StorePage } from '@/components/StorePage';
+import { Package, User, LifeBuoy, MapPin, LogOut, ChevronDown, Gift, FileText } from 'lucide-react';
 import { useAuth } from '@/lib/AuthContext';
+
+const NAV_ITEMS = [
+  { icon: User, label: 'Visão Geral', href: '/account' },
+  { icon: Package, label: 'Pedidos', href: '/account/orders' },
+  { icon: MapPin, label: 'Endereços', href: '/account/addresses' },
+  { icon: FileText, label: 'Meus Dados', href: '/account/profile' },
+  { icon: Gift, label: 'Indicações', href: '/account/referral' },
+  { icon: LifeBuoy, label: 'Suporte', href: '/account/support' },
+];
+
+const row = 'flex min-h-11 w-full items-center gap-3 rounded-md px-4 text-sm font-medium transition-colors';
 
 export function AccountLayout({ children }: { children: ReactNode }) {
   const [location, navigate] = useLocation();
   const { logout, user, isLoading } = useAuth();
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-
-  const navItems = [
-    { icon: User, label: 'Visão Geral', href: '/account' },
-    { icon: Package, label: 'Pedidos', href: '/account/orders' },
-    { icon: MapPin, label: 'Endereços', href: '/account/addresses' },
-    { icon: FileText, label: 'Meus Dados', href: '/account/profile' },
-    { icon: Gift, label: 'Indicações', href: '/account/referral' },
-    { icon: LifeBuoy, label: 'Suporte', href: '/account/support' },
-  ];
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
 
   useEffect(() => {
     if (!isLoading && !user) {
@@ -26,11 +28,11 @@ export function AccountLayout({ children }: { children: ReactNode }) {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-pulse text-gray-500 font-medium">Carregando...</div>
+      <StorePage>
+        <div className="flex min-h-[70vh] items-center justify-center text-muted-foreground" role="status">
+          Carregando...
         </div>
-      </div>
+      </StorePage>
     );
   }
 
@@ -38,100 +40,78 @@ export function AccountLayout({ children }: { children: ReactNode }) {
     return null;
   }
 
+  const avatar = (
+    <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-primary font-serif text-lg text-primary-foreground">
+      {user.name?.charAt(0).toUpperCase() || 'U'}
+    </span>
+  );
+
+  const menu = (
+    <nav aria-label="Minha conta" className="space-y-1">
+      {NAV_ITEMS.map((item) => {
+        const active = location === item.href;
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            onClick={() => setIsMenuOpen(false)}
+            aria-current={active ? 'page' : undefined}
+            className={`${row} ${active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground'}`}
+          >
+            <item.icon className="h-4 w-4" />
+            {item.label}
+          </Link>
+        );
+      })}
+      <button
+        onClick={logout}
+        className={`${row} text-muted-foreground hover:bg-red-500/10 hover:text-red-400`}
+      >
+        <LogOut className="h-4 w-4" />
+        Sair
+      </button>
+    </nav>
+  );
+
   return (
-    <div className="min-h-screen bg-gray-50">
-      <Navigation />
-      
-      <div className="container mx-auto px-4 md:px-6 pt-24 md:pt-32 pb-20">
-        {/* Mobile Account Header */}
-        <div className="lg:hidden mb-4">
+    <StorePage>
+      <div className="container mx-auto flex flex-col gap-6 px-4 pb-20 pt-28 md:px-6 md:pt-36 lg:flex-row lg:gap-12">
+        <div className="rounded-lg border border-border bg-card lg:hidden">
           <button
-            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-            className="flex items-center gap-3 w-full bg-white p-4 border border-gray-100 shadow-sm rounded-sm"
+            onClick={() => setIsMenuOpen((open) => !open)}
+            aria-expanded={isMenuOpen}
+            className="flex w-full items-center gap-3 p-4"
             data-testid="button-toggle-account-menu"
           >
-            <div className="w-10 h-10 bg-black text-white rounded-full flex items-center justify-center text-sm font-serif">
-              {user.name?.charAt(0) || 'U'}
-            </div>
-            <div className="flex-1 text-left">
-              <p className="font-medium text-sm">{user.name || 'Cliente'}</p>
-              <p className="text-xs text-gray-500">{navItems.find(i => i.href === location)?.label || 'Minha Conta'}</p>
-            </div>
-            {isSidebarOpen ? <X className="w-5 h-5 text-gray-400" /> : <Menu className="w-5 h-5 text-gray-400" />}
+            {avatar}
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block truncate text-sm font-medium">{user.name || 'Cliente'}</span>
+              <span className="block text-sm text-muted-foreground">
+                {NAV_ITEMS.find((item) => item.href === location)?.label || 'Minha Conta'}
+              </span>
+            </span>
+            <ChevronDown
+              className={`h-5 w-5 text-gold transition-transform ${isMenuOpen ? 'rotate-180' : ''}`}
+            />
           </button>
-
-          {/* Mobile Dropdown Menu */}
-          {isSidebarOpen && (
-            <div className="bg-white border border-gray-100 border-t-0 shadow-sm rounded-b-sm">
-              <nav className="p-2">
-                {navItems.map(item => (
-                  <Link key={item.href} href={item.href} onClick={() => setIsSidebarOpen(false)}>
-                    <div className={`flex items-center gap-3 px-4 py-3 rounded-md cursor-pointer transition-colors ${
-                      location === item.href 
-                        ? 'bg-black text-white' 
-                        : 'text-gray-500 hover:bg-gray-50 hover:text-black'
-                    }`}>
-                      <item.icon className="w-4 h-4" />
-                      <span className="text-sm font-medium">{item.label}</span>
-                    </div>
-                  </Link>
-                ))}
-                <button 
-                  onClick={logout}
-                  className="w-full flex items-center gap-3 px-4 py-3 rounded-md cursor-pointer transition-colors text-gray-500 hover:bg-red-50 hover:text-red-600 mt-1 border-t border-gray-100"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span className="text-sm font-medium">Sair</span>
-                </button>
-              </nav>
-            </div>
-          )}
+          {isMenuOpen && <div className="border-t border-border p-2">{menu}</div>}
         </div>
 
-        <div className="flex flex-col lg:flex-row gap-12">
-            {/* Sidebar - Desktop only */}
-            <div className="hidden lg:block w-64 flex-shrink-0">
-                <div className="bg-white p-6 border border-gray-100 shadow-sm rounded-sm mb-6">
-                    <div className="flex items-center gap-4 mb-6">
-                        <div className="w-12 h-12 bg-black text-white rounded-full flex items-center justify-center text-lg font-serif">
-                            {user.name?.charAt(0) || 'U'}
-                        </div>
-                        <div>
-                            <p className="font-medium">{user.name || 'Cliente'}</p>
-                            <p className="text-xs text-gray-500">{user.email}</p>
-                        </div>
-                    </div>
-                    
-                    <nav className="space-y-1">
-                        {navItems.map(item => (
-                            <Link key={item.href} href={item.href}>
-                                <div className={`flex items-center gap-3 px-4 py-3 rounded-md cursor-pointer transition-colors ${
-                                    location === item.href 
-                                        ? 'bg-black text-white' 
-                                        : 'text-gray-500 hover:bg-gray-50 hover:text-black'
-                                }`}>
-                                    <item.icon className="w-4 h-4" />
-                                    <span className="text-sm font-medium">{item.label}</span>
-                                </div>
-                            </Link>
-                        ))}
-                        <button 
-                            onClick={logout}
-                            className="w-full flex items-center gap-3 px-4 py-3 rounded-md cursor-pointer transition-colors text-gray-500 hover:bg-red-50 hover:text-red-600 mt-4 border-t border-gray-100"
-                        >
-                            <LogOut className="w-4 h-4" />
-                            <span className="text-sm font-medium">Sair</span>
-                        </button>
-                    </nav>
-                </div>
+        <aside className="hidden w-64 flex-shrink-0 lg:block">
+          <div className="sticky top-28 rounded-lg border border-border bg-card p-5">
+            <div className="mb-5 flex items-center gap-3">
+              {avatar}
+              <div className="min-w-0">
+                <p className="truncate font-medium">{user.name || 'Cliente'}</p>
+                <p className="truncate text-sm text-muted-foreground">{user.email}</p>
+              </div>
             </div>
+            {menu}
+          </div>
+        </aside>
 
-            {/* Main Content */}
-            <div className="flex-1">
-                {children}
-            </div>
-        </div>
+        <div className="min-w-0 flex-1">{children}</div>
       </div>
-    </div>
+    </StorePage>
   );
 }
